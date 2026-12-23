@@ -598,7 +598,7 @@ export const register: Register = (on, options) => {
         config.wakeAt > 0 &&
         hot !== undefined &&
         hot.percentUsed >= config.wakeAt &&
-        Math.max(Date.parse(armed), Date.parse(hot.resetsAt ?? armed)) > now
+        Math.max(Date.parse(armed), Date.parse(hot.resetsAt ?? armed)) + config.tuning.wakeDelay > now
 
       if (isStillDue) {
         await arm($, config, armed)

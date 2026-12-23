@@ -1044,17 +1044,22 @@ test('a reload under a raised wake_at drops the timer', { options: { wake_at: 90
   expect(prompts).toEqual([])
 })
 
-test('a reload never wakes for a reset already past', async ($, on) => {
-  const past = resetIn(-60_000)
-  const { prompts, clock } = await timer($, on, {
-    seed: past,
-    windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
+for (const { name, since, prompts: expected } of [
+  { name: '[Success] When: a reload comes after a reset but before its wake ; Should: wake once', since: 30_000, prompts: 1 },
+  { name: '[Success] When: a reload comes once the wake of a past reset is due ; Should: drop the timer', since: 60_000, prompts: 0 },
+]) {
+  test(name, async ($, on) => {
+    const past = resetIn(-since)
+    const { prompts, clock } = await timer($, on, {
+      seed: past,
+      windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
+    })
+
+    await clock.advance(HOUR)
+
+    expect(prompts).toHaveLength(expected)
   })
-
-  await clock.advance(HOUR)
-
-  expect(prompts).toEqual([])
-})
+}
 
 test('a clear cancels the timer', async ($, on) => {
   on('session.end', () => ({ sessionId: 's1' }))
