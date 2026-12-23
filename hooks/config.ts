@@ -80,7 +80,7 @@ const SECOND = 1_000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 
-type Knob = { key: string; fallback: number; unit: number; isWhole?: boolean } & ({ min: number } | { above: number })
+type Knob = { key: string; fallback: number; unit: number } & ({ min: number; isWhole?: boolean } | { above: number })
 
 const KNOBS = {
   burstFactor: { key: 'burst_factor', fallback: 3, unit: 1, min: 1 },
