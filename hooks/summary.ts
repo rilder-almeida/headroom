@@ -1,6 +1,7 @@
 import type { BandInput, ContextReading, Readings, WindowReading } from './band'
 import { contextRise, lookbackOf, span, usageRate } from './burst'
 import { duration } from './forecast'
+import type { Limit } from './levels'
 
 const HOUR = 3_600_000
 
@@ -35,6 +36,12 @@ const perHour = (rate: number): string => {
   return value >= 10 ? String(Math.round(value)) : String(Math.round(value * 10) / 10)
 }
 
+const burstEnd = (band: BandInput, limit: Limit, rate: number, reset: number): string => {
+  const empty = band.now + (100 - limit.percentUsed) / rate
+
+  return empty < reset ? `, enough to empty it by ${clockAt(empty, band.now, band.offset)}` : ''
+}
+
 type Part = { label: string; out: number | null; head: string; burst: string }
 
 const part = (band: BandInput, one: WindowReading): Part | null => {
@@ -49,11 +56,10 @@ const part = (band: BandInput, one: WindowReading): Part | null => {
       ? `lasts to its reset ${when(band, reset)}`
       : `runs out ${duration(reset - band.now - out)} before its reset, ${when(band, band.now + out)}`
   const rate = one.isBurst ? usageRate(band.samples[limit.kind], limit, band.now, band.config.tuning) : null
-  const empty = rate === null ? Infinity : band.now + (100 - limit.percentUsed) / rate
   const burst =
     rate === null
       ? ''
-      : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${empty < reset ? `, enough to empty it by ${clockAt(empty, band.now, band.offset)}` : ''}.`
+      : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${burstEnd(band, limit, rate, reset)}.`
 
   return {
     label: one.label,
