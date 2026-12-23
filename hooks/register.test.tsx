@@ -1417,11 +1417,23 @@ const LEFT_3M12 = { lastRequest: { at: NOW - 108_000, model: 'claude-opus-5-5', 
 describe('the resume segment over time', () => {
   const rows: TickRow[] = [
     {
-      name: '[Success] When: the bound of the idle implementer crosses a minute ; Should: redraw the band once, one minute lower',
+      name: '[Success] When: the bound of the idle implementer crosses two minutes ; Should: redraw the band once at each, one minute lower',
       options: {},
-      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { advance: 12_000 }, { look: true }, { advance: 1 }, { look: true }],
-      segments: ['⟲ <4m', '⟲ <4m', '⟲ <3m'],
-      draws: 1,
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { look: true },
+        { count: true },
+        { advance: 12_000 },
+        { look: true },
+        { advance: 1 },
+        { look: true },
+        { advance: 60_000 },
+        { look: true },
+      ],
+      segments: ['⟲ <4m', '⟲ <4m', '⟲ <3m', '⟲ <2m'],
+      draws: 2,
       fail: undefined,
     },
     {

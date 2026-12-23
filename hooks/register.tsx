@@ -449,10 +449,6 @@ const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
 }
 
 const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
-  if ((await read($, implementers))[id] === undefined) {
-    return
-  }
-
   const now = await $.clock.now()
 
   await update($, implementers, prev => {

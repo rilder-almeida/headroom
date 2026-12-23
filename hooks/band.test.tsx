@@ -178,6 +178,12 @@ describe('the resume segment in the compact row', () => {
       color: 'warning',
     },
     {
+      name: '[Success] When: the newest idle implementer is exactly at began ; Should: draw the segment in the ok color',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000, { context: 165_000 }) } },
+      expected: `${CALM_ROW}   ⟲ <4m`,
+      color: 'inactive',
+    },
+    {
       name: '[Success] When: every cache is cold ; Should: draw the row of today',
       band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', -MIN), b: implementer('b', 'impl-p2', 0, { reportedAt: NOW - 2 * MIN }) } },
       expected: CALM_ROW,
