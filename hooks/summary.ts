@@ -45,11 +45,13 @@ const burstEnd = (band: BandInput, limit: Limit, rate: number, reset: number): s
 type Part = { label: string; out: number | null; head: string; burst: string }
 
 const part = (band: BandInput, one: WindowReading): Part | null => {
-  const { limit, out, pace, reset } = one
+  const { limit, out, pace } = one
 
-  if (pace === null || reset === null) {
+  if (!one.isKnown || pace === null) {
     return null
   }
+
+  const { reset } = pace
 
   const fate =
     out === null
@@ -64,7 +66,7 @@ const part = (band: BandInput, one: WindowReading): Part | null => {
   return {
     label: one.label,
     out,
-    head: `The ${one.label} window is ${one.level} at ${pace > 0 ? '+' : ''}${pace}% pace and ${fate}`,
+    head: `The ${one.label} window is ${pace.level} at ${pace.value > 0 ? '+' : ''}${pace.value}% pace and ${fate}`,
     burst,
   }
 }

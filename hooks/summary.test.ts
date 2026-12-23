@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { readingsOf } from './band'
-import type { BandInput } from './band'
+import type { BandInput, Readings } from './band'
 import { ladders } from './config'
 import { clockAt, summary } from './summary'
 import type { Latches, Reading, Samples } from '../types'
@@ -118,6 +118,16 @@ describe('summary', () => {
     expect(summary(spike, readingsOf(spike))).toBe(
       'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44.',
     )
+  })
+
+  test('[Success] When: a window kind is unknown but carries a pace ; Should: leave it out', () => {
+    const limit = { kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }
+    const readings: Readings = {
+      context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false },
+      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false }],
+    }
+
+    expect(summary(band(undefined, [limit]), readings)).toBe('')
   })
 
   test('[Success] When: there is no reading yet ; Should: give an empty summary', () => {

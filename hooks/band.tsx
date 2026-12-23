@@ -25,16 +25,16 @@ export type BandInput = {
 /** A run of text in one color; no color draws in the default text color. */
 export type Span = { text: string; color?: Color }
 
-/** One window's reading at the band's time: its label, reset state, signed pace, level, run-out and burst. */
+/** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
+export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
+
+/** One window's reading at the band's time: its label, reset state, pace, run-out and burst. */
 export type WindowReading = {
   limit: Limit
   label: string
   isKnown: boolean
-  reset: number | null
   isReset: boolean
-  pace: number | null
-  level: LevelName | 'ok'
-  range: string | null
+  pace: Pace | null
   out: number | null
   isBurst: boolean
 }
@@ -54,19 +54,23 @@ export type Readings = { context: ContextReading; windows: readonly WindowReadin
 const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const { now, config } = band
   const known = windowOf(limit.kind)
-  const parsed = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
-  const reset = Number.isNaN(parsed) ? null : parsed
-  const pace = paceOf(limit, now, config.tuning.warmup)?.value ?? null
+  const reset = Date.parse(limit.resetsAt ?? '')
+  const paced = paceOf(limit, now, config.tuning.warmup)
 
   return {
     limit,
     label: known?.label ?? limit.kind,
     isKnown: known !== undefined,
-    reset,
-    isReset: reset !== null && reset <= now,
-    pace,
-    level: windowHit(limit, now, config.pace, band.held, config.tuning)?.level.name ?? 'ok',
-    range: pace === null ? null : rangeOf(pace, config.pace),
+    isReset: reset <= now,
+    pace:
+      paced === null
+        ? null
+        : {
+            value: paced.value,
+            level: windowHit(limit, now, config.pace, band.held, config.tuning)?.level.name ?? 'ok',
+            range: rangeOf(paced.value, config.pace),
+            reset,
+          },
     out: outIn(step(band.stored[limit.kind], limit, now, config.tuning), limit, now),
     isBurst: band.latches[limit.kind]?.isOn === true,
   }
@@ -125,9 +129,9 @@ const windows = (readings: Readings): Column[] =>
     .map(one => ({
       label: one.label,
       used: `${one.limit.percentUsed}%`,
-      pace: one.pace === null ? 'n/a' : signed(one.pace),
-      level: one.range === null ? '·' : `${one.level} ${one.range}`,
-      color: COLORS[one.level],
+      pace: one.pace === null ? 'n/a' : signed(one.pace.value),
+      level: one.pace === null ? '·' : `${one.pace.level} ${one.pace.range}`,
+      color: COLORS[one.pace?.level ?? 'ok'],
       out: outText(one.out),
       isBurst: one.isBurst,
     }))
@@ -245,7 +249,7 @@ const windowLine = (one: WindowReading): string => {
     return `${head}${'pace n/a'.padEnd(11)}${''.padEnd(17)}${out}`
   }
 
-  return `${head}${`pace ${signed(one.pace)}`.padEnd(11)}${`${one.level} ${one.range}`.padEnd(17)}${out}`
+  return `${head}${`pace ${signed(one.pace.value)}`.padEnd(11)}${`${one.pace.level} ${one.pace.range}`.padEnd(17)}${out}`
 }
 
 /** The text report of `/headroom` and the wake prompt: the context line, one line per window, then the summary. */
