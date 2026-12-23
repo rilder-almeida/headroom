@@ -793,6 +793,18 @@ test('[Success] When: a reload comes after the armed time but before a later res
   expect(prompts).toHaveLength(1)
 })
 
+test('[Success] When: a reload comes before the armed time and after an earlier reset within the jitter ; Should: stay armed and wake once', async ($, on) => {
+  const { prompts, clock } = await timer($, on, {
+    seed: resetIn(30_000),
+    windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-30_000) }],
+  })
+
+  await clock.advance(90_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
+
 test('[Success] When: the usage read fails inside the wake ; Should: let the next reading arm the timer again', async ($, on) => {
   const down = { now: false }
   const logs: string[] = []
