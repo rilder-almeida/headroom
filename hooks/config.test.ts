@@ -122,6 +122,12 @@ test('[Fail] When: a threshold or wake_at is out of range ; Should: refuse and n
     [{ pace_warm_at: 0 }, /pace_warm_at \(0\) must be at least 1/],
     [{ wake_at: -1 }, /wake_at \(-1\) must be at least 0/],
     [{ wake_at: 101 }, /wake_at \(101\) must be at most 100/],
+    [{ context_hot_at: 0 }, /context_hot_at \(0\) must be at least 1/],
+    [{ context_hot_at: 101 }, /context_hot_at \(101\) must be at most 100/],
+    [{ context_warm_at: 101 }, /context_warm_at \(101\) must be at most 100/],
+    [{ context_full_at: 0 }, /context_full_at \(0\) must be at least 1/],
+    [{ pace_hot_at: 0 }, /pace_hot_at \(0\) must be at least 1/],
+    [{ pace_over_at: 0 }, /pace_over_at \(0\) must be at least 1/],
     [{ burst_release_factor: 0 }, /burst_release_factor \(0\) must be above 0/],
     [{ burst_release_factor: -1 }, /burst_release_factor \(-1\) must be above 0/],
   ] as const) {
