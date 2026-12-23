@@ -1,9 +1,10 @@
 import type { Color } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { compact, full, plain } from './band'
+import { compact, full, plain, readingsOf } from './band'
 import type { BandInput } from './band'
 import { ladders } from './config'
+import { duration } from './forecast'
 import type { Implementer, Reading } from '../types'
 
 const MIN = 60_000
@@ -78,6 +79,12 @@ describe('compact', () => {
         colors: ['warning'],
       },
       {
+        name: '[Success] When: a window kind is unknown ; Should: leave it out of the row',
+        band: input(52, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }, FIVE]),
+        expected: '●●○○  │  5h ▲12% ⧗ 1h44',
+        colors: ['warning', 'inactive'],
+      },
+      {
         name: '[Success] When: a window is young ; Should: draw n/a for its pace',
         band: input(52, [{ kind: 'five_hour', percentUsed: 3, resetsAt: at(4.8 * HOUR) }]),
         expected: '●●○○  │  5h n/a',
@@ -123,6 +130,22 @@ describe('full', () => {
         name: '[Success] When: there is no subscription ; Should: draw the context block only',
         band: SOLO,
         expected: ['context', 'now    52%', 'level  warm <65%'],
+      },
+      {
+        name: '[Success] When: there is no context figure ; Should: draw n/a and the bare level',
+        band: input(undefined, []),
+        expected: ['context', 'now    n/a', 'level  ok'],
+      },
+      {
+        name: '[Success] When: a window is young ; Should: draw a dot for its level',
+        band: input(52, [{ kind: 'five_hour', percentUsed: 3, resetsAt: at(4.8 * HOUR) }]),
+        expected: [
+          'context                   │            5h',
+          'now    52%                │ now        3%',
+          'level  warm <65%          │ pace       n/a',
+          '                          │ level      ·',
+          '                          │ out        ·',
+        ],
       },
     ] satisfies { name: string; band: BandInput; expected: string[] }[]) {
       expect(full(row.band).map(plain), row.name).toEqual(row.expected)
@@ -355,6 +378,158 @@ describe('the implementers block in the full view', () => {
       },
     ] satisfies { name: string; band: BandInput; expected: string[] }[]) {
       expect(full(row.band).map(plain), row.name).toEqual(row.expected)
+    }
+  })
+})
+
+const FIVE = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
+
+describe('readingsOf', () => {
+  test('[Success] When: the band reads its input ; Should: build one reading per window and the context', () => {
+    for (const row of [
+      {
+        name: '[Success] When: a known window mid-way ; Should: give pace, level, range and run-out',
+        band: input(52, [FIVE]),
+        expected: {
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: false },
+          windows: [
+            {
+              limit: FIVE,
+              label: '5h',
+              isKnown: true,
+              reset: NOW + 137 * MIN,
+              isReset: false,
+              pace: 12,
+              level: 'ok',
+              range: '<20%',
+              out: expect.any(Number),
+              isBurst: false,
+            },
+          ],
+        },
+        outs: ['1h44'],
+      },
+      {
+        name: '[Success] When: the window kind is unknown ; Should: mark it unknown with its kind as label',
+        band: input(10, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }]),
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: { kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) },
+              label: 'spend_limit',
+              isKnown: false,
+              reset: NOW + HOUR,
+              isReset: false,
+              pace: null,
+              level: 'ok',
+              range: null,
+              out: null,
+              isBurst: false,
+            },
+          ],
+        },
+        outs: [null],
+      },
+      {
+        name: '[Success] When: the reset is past ; Should: mark it reset',
+        band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) }]),
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) },
+              label: '5h',
+              isKnown: true,
+              reset: NOW - MIN,
+              isReset: true,
+              pace: null,
+              level: 'ok',
+              range: null,
+              out: null,
+              isBurst: false,
+            },
+          ],
+        },
+        outs: [null],
+      },
+      {
+        name: '[Success] When: the reset is this very instant ; Should: mark it reset',
+        band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(0) }]),
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 30, resetsAt: at(0) },
+              label: '5h',
+              isKnown: true,
+              reset: NOW,
+              isReset: true,
+              pace: null,
+              level: 'ok',
+              range: null,
+              out: null,
+              isBurst: false,
+            },
+          ],
+        },
+        outs: [null],
+      },
+      {
+        name: '[Success] When: no resetsAt ; Should: give no reset and no pace',
+        band: input(10, [{ kind: 'five_hour', percentUsed: 30 }]),
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 30 },
+              label: '5h',
+              isKnown: true,
+              reset: null,
+              isReset: false,
+              pace: null,
+              level: 'ok',
+              range: null,
+              out: null,
+              isBurst: false,
+            },
+          ],
+        },
+        outs: [null],
+      },
+      {
+        name: '[Success] When: the 5h latch is on ; Should: mark the window in burst',
+        band: { ...input(52, [FIVE]), latches: BURST.latches },
+        expected: {
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: true },
+          windows: [
+            {
+              limit: FIVE,
+              label: '5h',
+              isKnown: true,
+              reset: NOW + 137 * MIN,
+              isReset: false,
+              pace: 12,
+              level: 'ok',
+              range: '<20%',
+              out: expect.any(Number),
+              isBurst: true,
+            },
+          ],
+        },
+        outs: ['1h44'],
+      },
+      {
+        name: '[Success] When: no context figure ; Should: give stage -1, no range and no burst even with the context latch on',
+        band: { ...input(undefined, []), latches: BURST.latches },
+        expected: { context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false }, windows: [] },
+        outs: [],
+      },
+    ] satisfies { name: string; band: BandInput; expected: object; outs: (string | null)[] }[]) {
+      const readings = readingsOf(row.band)
+
+      expect(readings, row.name).toEqual(row.expected)
+      expect(readings.windows.map(one => (one.out === null ? null : duration(one.out))), row.name).toEqual(row.outs)
     }
   })
 })

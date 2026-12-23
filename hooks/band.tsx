@@ -3,7 +3,7 @@ import type { Color } from 'claude-code'
 import type { Forecasts, Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
 import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
-import { runOut } from './forecast'
+import { duration, outIn, step } from './forecast'
 import { contextHit, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
 import type { Limit } from './levels'
 
@@ -23,6 +23,73 @@ export type BandInput = {
 
 /** A run of text in one color; no color draws in the default text color. */
 export type Span = { text: string; color?: Color }
+
+/** One window's reading at the band's time: its label, reset state, signed pace, level, run-out and burst. */
+export type WindowReading = {
+  limit: Limit
+  label: string
+  isKnown: boolean
+  reset: number | null
+  isReset: boolean
+  pace: number | null
+  level: LevelName | 'ok'
+  range: string | null
+  out: number | null
+  isBurst: boolean
+}
+
+/** The context reading at the band's time. */
+export type ContextReading = {
+  percent: number | undefined
+  level: LevelName | 'ok'
+  range: string | null
+  stage: number
+  isBurst: boolean
+}
+
+/** The context reading and one reading per window, in the order the reading lists them. */
+export type Readings = { context: ContextReading; windows: readonly WindowReading[] }
+
+const windowReading = (band: BandInput, limit: Limit): WindowReading => {
+  const { now, config } = band
+  const window = windowOf(limit.kind)
+  const parsed = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+  const reset = Number.isNaN(parsed) ? null : parsed
+  const pace = paceOf(limit, now, config.tuning.warmup)?.value ?? null
+
+  return {
+    limit,
+    label: window?.label ?? limit.kind,
+    isKnown: window !== undefined,
+    reset,
+    isReset: reset !== null && reset <= now,
+    pace,
+    level: windowHit(limit, now, config.pace, band.held, config.tuning)?.level.name ?? 'ok',
+    range: pace === null ? null : rangeOf(pace, config.pace),
+    out: outIn(step(band.stored[limit.kind], limit, now, config.tuning), limit, now),
+    isBurst: band.latches[limit.kind]?.isOn === true,
+  }
+}
+
+const contextReading = (band: BandInput): ContextReading => {
+  const percent = band.reading?.context
+  const { config } = band
+  const hit = contextHit(percent, config.context, band.held, config.tuning)
+
+  return {
+    percent,
+    level: hit?.level.name ?? 'ok',
+    range: percent === undefined ? null : rangeOf(percent, config.context),
+    stage: percent === undefined ? -1 : stageOf(hit, config.context),
+    isBurst: percent !== undefined && band.latches.context?.isOn === true,
+  }
+}
+
+/** Every reading the surfaces draw from, built once from the band's input. */
+export const readingsOf = (band: BandInput): Readings => ({
+  context: contextReading(band),
+  windows: (band.reading?.rateLimits ?? []).map(limit => windowReading(band, limit)),
+})
 
 const LEFT = 26
 const LABEL = 11
@@ -47,43 +114,26 @@ const pad = (text: string, to: number): string => text + ' '.repeat(Math.max(0, 
 
 type Column = { label: string; used: string; pace: string; level: string; color: Color; out: string; isBurst: boolean }
 
-const windows = (band: BandInput): Column[] =>
-  (band.reading?.rateLimits ?? []).flatMap((limit: Limit) => {
-    const window = windowOf(limit.kind)
+const windows = (readings: Readings): Column[] =>
+  readings.windows
+    .filter(one => one.isKnown)
+    .map(one => ({
+      label: one.label,
+      used: `${one.limit.percentUsed}%`,
+      pace: one.pace === null ? 'n/a' : `${one.pace > 0 ? '+' : ''}${one.pace}%`,
+      level: one.range === null ? '·' : `${one.level} ${one.range}`,
+      color: COLORS[one.level],
+      out: one.out === null ? '·' : duration(one.out),
+      isBurst: one.isBurst,
+    }))
 
-    if (window === undefined) {
-      return []
-    }
-
-    const pace = paceOf(limit, band.now, band.config.tuning.warmup)
-    const name = windowHit(limit, band.now, band.config.pace, band.held, band.config.tuning)?.level.name ?? 'ok'
-
-    return [
-      {
-        label: window.label,
-        used: `${limit.percentUsed}%`,
-        pace: pace === null ? 'n/a' : `${pace.value > 0 ? '+' : ''}${pace.value}%`,
-        level: pace === null ? '·' : `${name} ${rangeOf(pace.value, band.config.pace)}`,
-        color: COLORS[name],
-        out: runOut(band.stored[limit.kind], limit, band.now, band.config.tuning),
-        isBurst: band.latches[limit.kind]?.isOn === true,
-      },
-    ]
-  })
-
-const context = (band: BandInput) => {
-  const percent = band.reading?.context
-  const hit = percent === undefined ? null : contextHit(percent, band.config.context, band.held, band.config.tuning)
-  const name = hit?.level.name ?? 'ok'
-
-  return {
-    percent,
-    stage: percent === undefined ? -1 : stageOf(hit, band.config.context),
-    level: percent === undefined ? name : `${name} ${rangeOf(percent, band.config.context)}`,
-    color: COLORS[name],
-    isBurst: percent !== undefined && band.latches.context?.isOn === true,
-  }
-}
+const context = ({ percent, level, range, stage, isBurst }: ContextReading) => ({
+  percent,
+  stage,
+  level: range === null ? level : `${level} ${range}`,
+  color: COLORS[level],
+  isBurst,
+})
 
 const marked = (text: string, isBurst: boolean, symbol: string): string => (isBurst ? `${text} ${symbol}` : text)
 
@@ -104,9 +154,10 @@ const agents = (band: BandInput): Span[][] => {
 
 /** The always-visible row: context stage dots, pace per window and its run-out time when it runs out before the reset, the time left on the newest idle implementer's warm cache, then the burst symbol while any burst is on. */
 export const compact = (band: BandInput): Span[] => {
-  const ctx = context(band)
+  const readings = readingsOf(band)
+  const ctx = context(readings.context)
   const dots = [0, 1, 2, 3].map(i => (i <= ctx.stage ? '●' : '○')).join('')
-  const columns = windows(band)
+  const columns = windows(readings)
   const spans: Span[] = [{ text: dots, color: ctx.stage < 0 ? 'subtle' : ctx.color }]
 
   columns.forEach((column, i) => {
@@ -139,8 +190,9 @@ export const compact = (band: BandInput): Span[] => {
 
 /** The toggled view: the context block, then one column per window, row labels on the left, then the idle implementers after a blank row. */
 export const full = (band: BandInput): Span[][] => {
-  const ctx = context(band)
-  const columns = windows(band)
+  const readings = readingsOf(band)
+  const ctx = context(readings.context)
+  const columns = windows(readings)
   const block: Span[][] = [
     [subtle('context')],
     [subtle('now'.padEnd(7)), { text: ctx.percent === undefined ? 'n/a' : marked(`${ctx.percent}%`, ctx.isBurst, band.config.symbol) }],
