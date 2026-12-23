@@ -1378,6 +1378,51 @@ test('[Success] When: a stored value cannot be read at start ; Should: log it an
   }
 })
 
+test('[Success] When: the stored forecast is not a map of forecasts ; Should: log it as unreadable', async ($, on) => {
+  const logs: string[] = []
+  const stored: { value: unknown } = { value: undefined }
+
+  mock.clock(on, { now: NOW })
+  usage(on, 10, [])
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('store.get', (_, e) => ({ value: e.key === 'forecast' ? stored.value : undefined }))
+  on('command.register', () => ({ value: { command: 'headroom' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  for (const row of [
+    {
+      name: '[Success] When: the stored forecast is a number ; Should: log it as unreadable',
+      value: 5,
+      log: 'headroom: its stored forecast is unreadable: 5',
+    },
+    {
+      name: '[Success] When: the stored forecast is null ; Should: log it as unreadable',
+      value: null,
+      log: 'headroom: its stored forecast is unreadable: null',
+    },
+    {
+      name: '[Success] When: the stored forecast is an array ; Should: log it as unreadable',
+      value: [],
+      log: 'headroom: its stored forecast is unreadable: []',
+    },
+    {
+      name: '[Success] When: a stored forecast entry is malformed ; Should: log it as unreadable',
+      value: { five_hour: { at: 'x' } },
+      log: 'headroom: its stored forecast is unreadable: {"five_hour":{"at":"x"}}',
+    },
+  ] satisfies { name: string; value: unknown; log: string }[]) {
+    stored.value = row.value
+    logs.length = 0
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+    expect(logs, row.name).toContain(row.log)
+  }
+})
+
 test('an empty stored forecast is not reported as unreadable', async ($, on) => {
   const logs: string[] = []
   mock.clock(on, { now: NOW })
@@ -2511,6 +2556,35 @@ test('[Success] When: the command reports an odd window ; Should: print its curr
 
     expect(text?.split('\n'), row.name).toContain(row.line)
   }
+})
+
+test('[Success] When: the command reports no context figure and no windows ; Should: print only the two bare lines', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  usage(on, undefined, [])
+  await start(on, $)
+
+  const { text } = await run($)
+
+  expect(text).toBe('context n/a\nno rate-limit windows (no subscription)')
+})
+
+test('[Success] When: a 7d pace hit asks before a tool call ; Should: give the reason with the 7d run-out', { options: { pace_hot_action: 'ask' } }, async ($, on) => {
+  const { asked, measure, call } = await gate($, on, ['Continue'])
+
+  await measure(10, [{ kind: 'seven_day', percentUsed: 81, resetsAt: resetIn(84 * HOUR) }])
+  await call('a')
+
+  expect(asked[0]).toContain('headroom: 7d pace hot +62%, out in 19h')
+})
+
+test('[Success] When: a pace hit lasts to its reset ; Should: give the reason without a run-out', { options: { pace_hot_action: 'ask' } }, async ($, on) => {
+  const { asked, measure, call } = await gate($, on, ['Continue'])
+
+  await measure(10, [{ kind: 'five_hour', percentUsed: 10, resetsAt: resetIn(2.5 * HOUR) }])
+  await measure(10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }])
+  await call('a')
+
+  expect(asked[0]).toContain('headroom: 5h pace hot +62%: show the pace and ask before starting long work')
 })
 
 test('[Success] When: a pace hit asks before a tool call ; Should: give the reason with its run-out', { options: { pace_hot_action: 'ask' } }, async ($, on) => {

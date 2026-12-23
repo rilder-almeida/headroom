@@ -61,6 +61,11 @@ describe('summary', () => {
         expected: 'Context is ok at 31%. The 5h window is ok at -49% pace and lasts to its reset at 12:30. The last 20 minutes burned 60% per hour.',
       },
       {
+        name: '[Success] When: the windows come in reverse order ; Should: describe 5h before 7d',
+        input: band(52, [TIGHT_7D, TIGHT_5H]),
+        expected: 'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44. The 7d window is warm at +39% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
+      },
+      {
         name: '[Success] When: there is no subscription ; Should: describe the context only',
         input: band(52, []),
         expected: 'Context is warm at 52%.',
@@ -91,6 +96,11 @@ describe('summary', () => {
         name: '[Success] When: the trail rose by 1 ; Should: report up 1% in the last 1 tool call',
         input: band(45, [], [44, 45], {}, { context: LIT }),
         expected: 'Context is warm at 45%, up 1% in the last 1 tool call.',
+      },
+      {
+        name: '[Success] When: the trail fell by 1 ; Should: report no growth',
+        input: band(45, [], [46, 45], {}, { context: LIT }),
+        expected: 'Context is warm at 45%.',
       },
       {
         name: '[Success] When: the trail holds one figure ; Should: report no growth',

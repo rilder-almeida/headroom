@@ -40,7 +40,7 @@ type Part = { label: string; out: number | null; head: string; burst: string }
 const part = (band: BandInput, one: WindowReading): Part | null => {
   const { limit, out, pace, reset } = one
 
-  if (!one.isKnown || pace === null || reset === null) {
+  if (pace === null || reset === null) {
     return null
   }
 
@@ -79,10 +79,6 @@ const context = (band: BandInput, reading: ContextReading): string => {
 
 /** One plain-prose diagnosis of context and each window: level, pace, run-out against the reset, and any burst. */
 export const summary = (band: BandInput, readings: Readings): string => {
-  if (band.reading === null) {
-    return ''
-  }
-
   const parts = [...readings.windows]
     .sort((a, b) => ORDER.indexOf(a.limit.kind) - ORDER.indexOf(b.limit.kind))
     .map(one => part(band, one))
