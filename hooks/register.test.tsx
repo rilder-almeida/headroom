@@ -737,13 +737,15 @@ for (const { name, move, wakeAt } of [
   {
     name: '[Success] When: resetsAt moves exactly reset_jitter_minutes later after arming ; Should: keep the armed timer and wake once',
     move: 5 * 60_000,
-    wakeAt: HOUR + 60_000,
+    wakeAt: HOUR + 6 * 60_000,
   },
 ]) {
   test(name, async ($, on) => {
-    const { prompts, clock, measure } = await timer($, on)
+    const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
+    const { prompts, clock, measure } = await timer($, on, { windows })
 
     await measure(80, resetIn(HOUR))
+    windows[0] = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(HOUR + move) }
     await measure(81, resetIn(HOUR + move))
     await clock.advance(wakeAt - 1)
     expect(prompts).toEqual([])
