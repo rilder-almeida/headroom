@@ -1399,6 +1399,7 @@ describe('the resume note', () => {
 })
 
 type TickStep =
+  | { endAfter: { event: 'state.get' | 'state.set'; key: string; times: number } }
   | { list: AgentInfo[] }
   | { edit: string }
   | { call: string }
@@ -1479,6 +1480,30 @@ describe('the resume segment over time', () => {
       fail: undefined,
     },
     {
+      name: '[Success] When: the session ends while a report arms the timer ; Should: run no timer after the end',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { endAfter: { event: 'state.get', key: 'implementers', times: 2 } },
+        { report: A },
+        { advance: 0 },
+        { count: true },
+        { advance: 10 * MIN },
+      ],
+      segments: [],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the session ends while a redraw is in flight ; Should: arm no timer after the end',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { advance: 0 }, { endAfter: { event: 'state.set', key: 'tick', times: 1 } }, { count: true }, { advance: 12_001 }, { advance: 10 * MIN }],
+      segments: [],
+      draws: 1,
+      fail: undefined,
+    },
+    {
       name: '[Success] When: the session starts again with a warm idle implementer ; Should: arm the timer again',
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { end: true }, { start: true }, { advance: 0 }, { count: true }, { advance: 12_001 }, { look: true }],
@@ -1497,9 +1522,9 @@ describe('the resume segment over time', () => {
     {
       name: '[Fail] When: the redraw write fails ; Should: log it, keep the segment and stop the timer',
       options: {},
-      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { refuse: { event: 'state.set', key: 'tick' } }, { count: true }, { advance: 12_001 }, { look: true }],
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { refuse: { event: 'state.set', key: 'tick' } }, { advance: 0 }, { count: true }, { advance: 12_001 }, { look: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m'],
-      draws: 1,
+      draws: 0,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
     },
     {
@@ -1571,13 +1596,46 @@ describe('the resume segment over time', () => {
       const seen: (string | null)[] = []
       const drawn = { count: 0 }
       const refused: { event: string; key: string }[] = []
+      const ending: { at: { event: string; key: string; times: number } | null } = { at: null }
+      const endAfter = async (event: string, key: string) => {
+        if (ending.at === null || ending.at.event !== event || ending.at.key !== key) {
+          return
+        }
+
+        ending.at = { ...ending.at, times: ending.at.times - 1 }
+
+        if (ending.at.times === 0) {
+          ending.at = null
+          await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } })
+        }
+      }
 
       on('agent.list', () => ({ value: listed.now }))
       on('tool.call', () => ({ result: {} }))
       on('agent.report', (_, e) => ({ text: e.text }))
       on('session.end', () => ({ sessionId: 's1' }))
-      on('state.set', (_, e, next) => (refused.some(one => one.event === 'state.set' && one.key === e.key) ? { deny: `${e.key} down` } : next(e)))
-      on('state.get', (_, e, next) => (refused.some(one => one.event === 'state.get' && one.key === e.key) ? { deny: `${e.key} down` } : next(e)))
+      on('state.set', async (_, e, next) => {
+        if (refused.some(one => one.event === 'state.set' && one.key === e.key)) {
+          return { deny: `${e.key} down` }
+        }
+
+        const result = await next(e)
+
+        await endAfter('state.set', e.key)
+
+        return result
+      })
+      on('state.get', async (_, e, next) => {
+        if (refused.some(one => one.event === 'state.get' && one.key === e.key)) {
+          return { deny: `${e.key} down` }
+        }
+
+        const result = await next(e)
+
+        await endAfter('state.get', e.key)
+
+        return result
+      })
       on('ui.log', (_, e) => {
         logs.push(e.text)
 
@@ -1591,9 +1649,10 @@ describe('the resume segment over time', () => {
       })
       await start(on, $)
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-
       for (const [i, step] of row.steps.entries()) {
-        if ('list' in step) {
+        if ('endAfter' in step) {
+          ending.at = step.endAfter
+        } else if ('list' in step) {
           listed.now = step.list
         } else if ('edit' in step) {
           await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b', tool_use_id: `call-${i}`, agentId: step.edit })

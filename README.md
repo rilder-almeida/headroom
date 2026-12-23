@@ -283,7 +283,7 @@ On the band, an implementer is idle when it reported and called no tool after th
 
 The compact row shows `⟲ <4m` for the newest idle implementer while its cache is warm. The time is an upper bound in whole minutes: with 3m12 or 3m00 left, the row shows `<4m`. With less than one minute left, it shows `<1m`. The segment goes when that cache goes cold, also when an older implementer is still warm. The segment is gray while the context of the agent is at or under `began`, and yellow when the context is over `began`.
 
-The full view ends with a block for the three newest idle implementers, warm or cold:
+After its rows, the full view shows a block for the three newest idle implementers, warm or cold:
 
 ```
 agents          context   began at   cache

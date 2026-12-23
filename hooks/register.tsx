@@ -424,28 +424,38 @@ const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
 const MINUTE = 60_000
 
 let ticking: { cancel: () => void } | null = null
+let generation = 0
 
-const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
-  ticking?.cancel()
-  ticking = null
-
+const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | null> => {
   const newest = config.agentsNote ? newestIdle(await read($, implementers)) : undefined
   const deadline = newest === undefined ? null : deadlineOf(newest)
   const now = await $.clock.now()
 
-  if (deadline === null || boundOf(deadline, now) === null) {
+  return deadline === null || boundOf(deadline, now) === null ? null : deadline - now
+}
+
+const track = async ($: EngineInterface, config: Ladders, mine = generation): Promise<void> => {
+  const left = await leftOf($, config).catch((error: unknown) => {
+    ticking?.cancel()
+    ticking = null
+    throw error
+  })
+
+  if (mine !== generation) {
     return
   }
 
-  const left = deadline - now
-
-  ticking = $.clock.after(left < MINUTE ? left : (left % MINUTE) + 1, () => {
-    update($, tick, n => n + 1)
-      .then(() => track($, config))
-      .catch((error: unknown) => {
-        $.ui.log(`headroom: the band could not be redrawn: ${String(error)}`, { to: 'debug' })
-      })
-  })
+  ticking?.cancel()
+  ticking =
+    left === null
+      ? null
+      : $.clock.after(left < MINUTE ? left : (left % MINUTE) + 1, () => {
+          update($, tick, n => n + 1)
+            .then(() => track($, config, mine))
+            .catch((error: unknown) => {
+              $.ui.log(`headroom: the band could not be redrawn: ${String(error)}`, { to: 'debug' })
+            })
+        })
 }
 
 const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
@@ -549,6 +559,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
+    generation += 1
     ticking?.cancel()
     ticking = null
 
