@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionUsage } from 'claude-code'
+import type { AgentStatus, EngineInterface, Register, SessionUsage } from 'claude-code'
 
 import type { Active, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
-import { boundOf, contextOf, deadlineOf, EDITS, newestIdle, notesOf, refresh } from './agents'
+import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full } from './band'
 import type { BandInput, Span } from './band'
@@ -399,6 +399,8 @@ const begin = async ($: EngineInterface, id: string) => {
   await update($, implementers, all => ({ [id]: seed, ...all }))
 }
 
+const DONE: readonly AgentStatus[] = ['idle', 'completed', 'failed', 'killed']
+
 const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
   const listed = await $.agent.list()
   const now = await $.clock.now()
@@ -413,9 +415,11 @@ const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
     return { ...prev, [id]: info === undefined ? { ...mine, reportedAt: now } : refresh(mine, info, now) }
   })
   const idle: Implementers = Object.fromEntries(
-    Object.entries(all).filter(
-      ([key, one]) => one !== undefined && one.reportedAt > 0 && (key === id || listed.find(other => other.id === key)?.status !== 'running'),
-    ),
+    Object.entries(idleOf(all)).filter(([key]) => {
+      const status = listed.find(other => other.id === key)?.status
+
+      return key === id || status === undefined || DONE.includes(status)
+    }),
   )
 
   return notesOf(idle, now, ms => clockAt(ms, now, offset))
@@ -431,7 +435,7 @@ const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | nul
   const deadline = newest === undefined ? null : deadlineOf(newest)
   const now = await $.clock.now()
 
-  return deadline === null || boundOf(deadline, now) === null ? null : deadline - now
+  return deadline === null || !isWarm(deadline, now) ? null : deadline - now
 }
 
 const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
@@ -472,6 +476,19 @@ const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
     return mine === undefined ? prev : { ...prev, [id]: { ...mine, calledAt: now } }
   })
   await track($, config)
+}
+
+const resumed = async ($: EngineInterface, config: Ladders, to: unknown) => {
+  if (typeof to !== 'string') {
+    return
+  }
+
+  const all = await read($, implementers)
+  const ids = all[to] !== undefined ? [to] : (await $.agent.list()).filter(one => one.name === to).map(one => one.id)
+
+  for (const id of ids) {
+    await stamp($, config, id)
+  }
 }
 
 const take = async ($: EngineInterface): Promise<string | null> => {
@@ -669,6 +686,16 @@ export const register: Register = (on, options) => {
 
       await stamp($, config, id).catch((error: unknown) => {
         $.ui.log(`headroom: the tool call could not be stamped: ${String(error)}`, { to: 'debug' })
+      })
+    }
+
+    return next(e)
+  })
+
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    if (e.agentId === undefined && e.tool === 'SendMessage') {
+      await resumed($, config, e.to).catch((error: unknown) => {
+        $.ui.log(`headroom: the resumed agent could not be stamped: ${String(error)}`, { to: 'debug' })
       })
     }
 

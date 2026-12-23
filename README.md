@@ -256,9 +256,11 @@ For each implementer, headroom records its context in tokens at its first file e
 
 headroom compares the context of the agent with `began`. A fresh agent must read its brief and the code again before it edits, so `began` stands for the cost of a fresh agent on that task.
 
+An implementer is idle when it reported and called no tool after that report. When the main session sends a message to an implementer with `SendMessage`, by its id or by its name, headroom counts that message as a tool call of the agent. So the agent is not idle from the moment you resume it.
+
 ### The note on each report
 
-When a subagent report reaches the main conversation, headroom adds a blank line and one line for each idle implementer. An implementer is idle when it reported and does not run now. The newest one always gets a line. An older one gets a line only while its cache is warm. The lines come newest first, three at most.
+When a subagent report reaches the main conversation, headroom adds a blank line and one line for each idle implementer. The note skips an idle implementer that Claude Code lists as `running`, `waiting` or `pending`, but never skips the agent that sends the report. The newest one always gets a line. An older one gets a line only while its cache is warm. The lines come newest first, three at most.
 
 Each line gives one of four verdicts:
 
@@ -278,8 +280,6 @@ headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, und
 The label is the name of the agent, or its description when it has no name. The code in parentheses is the first 7 characters of its id. The time is local. headroom adds no note to a report that another mod consumed, or to a report that goes to a subagent.
 
 ### The band
-
-On the band, an implementer is idle when it reported and called no tool after that report.
 
 The compact row shows `⟲ <4m` for the newest idle implementer while its cache is warm. The time is an upper bound in whole minutes: with 3m12 or 3m00 left, the row shows `<4m`. With less than one minute left, it shows `<1m`. The segment goes when that cache goes cold, also when an older implementer is still warm. The segment is gray while the context of the agent is at or under `began`, and yellow when the context is over `began`.
 

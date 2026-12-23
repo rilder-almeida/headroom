@@ -1244,6 +1244,114 @@ describe('the resume note', () => {
       fail: undefined,
     },
     {
+      name: '[Success] When: another implementer waits on its own agent ; Should: give it no line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'waiting' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: 'done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ' + hhmm(NOW + 4 * MIN) + ').' },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer is listed as idle ; Should: give its line after the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'idle' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: `done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer is listed as failed ; Should: give its line after the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'failed' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: `done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer is listed as killed ; Should: give its line after the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'killed' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: `done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer is still pending ; Should: give it no line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'pending' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: 'done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ' + hhmm(NOW + 4 * MIN) + ').' },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer listed as done called a tool since its report ; Should: give it no line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { advance: MIN },
+        { edit: B, tool: 'Read' },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: 'done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ' + hhmm(NOW + 4 * MIN) + ').' },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+      ],
+      fail: undefined,
+    },
+    {
       name: '[Success] When: an idle implementer never reported ; Should: give it no line',
       options: {},
       steps: [{ list: [agent(A, 'impl-a'), agent(B, 'impl-b')] }, { edit: A }, { edit: B }, { report: toMain(A) }],
@@ -1404,6 +1512,7 @@ type TickStep =
   | { list: AgentInfo[] }
   | { edit: string }
   | { call: string }
+  | { send: unknown; from?: string }
   | { report: string }
   | { advance: number }
   | { end: true }
@@ -1463,6 +1572,63 @@ describe('the resume segment over time', () => {
       segments: ['⟲ <4m', null],
       draws: 0,
       fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes the idle implementer by its id ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes the idle implementer by its name ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a' }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session sends to a name no implementer holds ; Should: keep the segment',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { count: true }, { send: 'reviewer-b' }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m'],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: a subagent sends to the idle implementer ; Should: keep the segment',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { advance: 1_000 }, { count: true }, { send: A, from: B }, { look: true }],
+      segments: ['⟲ <4m'],
+      draws: 1,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session sends a recipient that is not text ; Should: keep the segment',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { count: true }, { send: 42 }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m'],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Fail] When: the resume stamp write fails ; Should: log it, run the call and keep the segment',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { refuse: { event: 'state.set', key: 'implementers' } },
+        { advance: 1_000 },
+        { count: true },
+        { send: A },
+        { look: true },
+      ],
+      segments: ['⟲ <4m'],
+      draws: 0,
+      fail: { logs: ['headroom: the resumed agent could not be stamped: HooksError: headroom: $.state.set: implementers down'] },
     },
     {
       name: '[Success] When: an agent with no entry calls a tool ; Should: leave the band undrawn',
@@ -1717,6 +1883,8 @@ describe('the resume segment over time', () => {
           await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b', tool_use_id: `call-${i}`, agentId: step.edit })
         } else if ('call' in step) {
           await $.tool.call({ tool: 'Read', file_path: '/a.ts', tool_use_id: `call-${i}`, agentId: step.call })
+        } else if ('send' in step) {
+          expect(await $.tool.call({ tool: 'SendMessage', to: step.send, message: 'go on', tool_use_id: `call-${i}`, agentId: step.from })).toEqual({ result: {} })
         } else if ('report' in step) {
           await $.agent.report(toMain(step.report))
         } else if ('advance' in step) {

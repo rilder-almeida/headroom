@@ -2,7 +2,7 @@ import type { AgentInfo, TurnUsage } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Implementer, Implementers } from '../types'
-import { agentRows, boundOf, contextOf, deadlineOf, EDITS, noteOf, notesOf, refresh, ttlOf } from './agents'
+import { agentRows, boundOf, contextOf, deadlineOf, EDITS, isWarm, noteOf, notesOf, refresh, ttlOf } from './agents'
 import { plain } from './band'
 
 const MIN = 60_000
@@ -118,6 +118,19 @@ describe('boundOf', () => {
   ] as const) {
     test(name, () => {
       expect(boundOf(deadline, NOW)).toBe(expected)
+    })
+  }
+})
+
+describe('isWarm', () => {
+  for (const [name, deadline, expected] of [
+    ['[Success] When: the deadline is ahead ; Should: give true', NOW + 1, true],
+    ['[Success] When: the deadline is now ; Should: give false', NOW, false],
+    ['[Success] When: the deadline is past ; Should: give false', NOW - MIN, false],
+    ['[Success] When: no deadline ; Should: give false', null, false],
+  ] as const) {
+    test(name, () => {
+      expect(isWarm(deadline, NOW)).toBe(expected)
     })
   }
 })

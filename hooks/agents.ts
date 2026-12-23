@@ -39,6 +39,9 @@ const thousands = (tokens: number): string => `${Math.round(tokens / 1000)}k`
 const warmUntil = (deadline: number | null, now: number): number | null =>
   deadline !== null && deadline > now ? deadline : null
 
+/** Whether a cache deadline is still ahead of now. */
+export const isWarm = (deadline: number | null, now: number): boolean => warmUntil(deadline, now) !== null
+
 /** The one-line resume verdict on one idle implementer. */
 export const noteOf = (one: Implementer, now: number, at: (ms: number) => string): string => {
   const deadline = warmUntil(deadlineOf(one), now)
@@ -82,7 +85,7 @@ export const newestIdle = (all: Implementers): Implementer | undefined => newest
 /** The resume lines of the given idle implementers: the most recently reported always, each older one only while its cache is warm, newest first, at most three; empty with none. */
 export const notesOf = (all: Implementers, now: number, at: (ms: number) => string): string =>
   newestFirst(all)
-    .filter((one, i) => i === 0 || warmUntil(deadlineOf(one), now) !== null)
+    .filter((one, i) => i === 0 || isWarm(deadlineOf(one), now))
     .slice(0, SHOWN)
     .map(one => noteOf(one, now, at))
     .join('\n')
