@@ -36,15 +36,18 @@ export const refresh = (prev: Implementer, info: AgentInfo, now: number): Implem
 
 const thousands = (tokens: number): string => `${Math.round(tokens / 1000)}k`
 
+const warmUntil = (deadline: number | null, now: number): number | null =>
+  deadline !== null && deadline > now ? deadline : null
+
 /** The one-line resume verdict on one idle implementer. */
 export const noteOf = (one: Implementer, now: number, at: (ms: number) => string): string => {
-  const deadline = deadlineOf(one) ?? now
+  const deadline = warmUntil(deadlineOf(one), now)
   const name = `${one.label} (${one.id.slice(0, 7)})`
   const context = `${thousands(one.context)} context`
   const began = thousands(one.began)
   const isUnder = one.context <= one.began
 
-  if (deadline <= now) {
+  if (deadline === null) {
     return isUnder
       ? `headroom: resume ${name}: no dearer than a fresh agent (${context}, under the ${began} it began editing at; cache cold).`
       : `headroom: start a fresh agent instead of resuming ${name}: cheaper (${context}, past the ${began} it began editing at; cache cold).`
@@ -57,9 +60,9 @@ export const noteOf = (one: Implementer, now: number, at: (ms: number) => string
 
 /** The time left on a warm deadline as an upper bound in whole minutes, `<Nm`; null when not warm. */
 export const boundOf = (deadline: number | null, now: number): string | null => {
-  const left = (deadline ?? now) - now
+  const warm = warmUntil(deadline, now)
 
-  return left > 0 ? `<${Math.floor(left / MINUTE) + 1}m` : null
+  return warm === null ? null : `<${Math.floor((warm - now) / MINUTE) + 1}m`
 }
 
 const newestFirst = (all: Implementers): Implementer[] =>
