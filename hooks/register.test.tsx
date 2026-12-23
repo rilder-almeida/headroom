@@ -161,6 +161,66 @@ test('parallel tool results raise one notice', async ($, on) => {
   expect(ran.flatMap(one => one.additionalContext ?? [])).toEqual([WARM_50])
 })
 
+const failFirstLoad = (on: On) => {
+  const gets = { levels: 0, grant: 0 }
+  const logs: string[] = []
+
+  on('state.get', (_, e, next) => {
+    if (e.key === 'grant') {
+      gets.grant += 1
+    }
+
+    if (e.key !== 'levels') {
+      return next(e)
+    }
+
+    gets.levels += 1
+
+    if (gets.levels === 1) {
+      return { deny: 'disk busy' }
+    }
+
+    return next(e)
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+
+  return { gets, logs }
+}
+
+const toolResult = ($: Engine, id: string) =>
+  $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
+
+test('[Success] When: the first load of the stored levels fails and the second works ; Should: report levels again', async ($, on) => {
+  const { logs } = failFirstLoad(on)
+
+  usage(on, 50, [])
+  await harness($, on)
+
+  const first = await toolResult($, 't1')
+  const second = await toolResult($, 't2')
+
+  expect(logs.filter(text => text.includes('its stored levels could not load') && text.includes('disk busy'))).toHaveLength(1)
+  expect(first.additionalContext).toBeUndefined()
+  expect(second.additionalContext).toEqual([WARM_50])
+})
+
+test('[Success] When: two readings wait on one retried load ; Should: load once', async ($, on) => {
+  const { gets } = failFirstLoad(on)
+
+  usage(on, 50, [])
+  await harness($, on)
+  await toolResult($, 't1')
+  const before = gets.grant
+
+  await Promise.all([toolResult($, 't2'), toolResult($, 't3')])
+
+  expect(gets.grant - before).toBe(1)
+})
+
 test('the forecast is stored only when a window moves', async ($, on) => {
   const stored: unknown[] = []
   const samples: unknown[] = []

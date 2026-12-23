@@ -214,7 +214,12 @@ const load = async ($: EngineInterface): Promise<Live> => {
 }
 
 const current = ($: EngineInterface) => {
-  loading ??= load($)
+  loading ??= load($).catch((error: unknown) => {
+    loading = null
+    $.ui.log(`headroom: its stored levels could not load: ${String(error)}`, { to: 'debug' })
+
+    throw error
+  })
 
   return loading
 }
