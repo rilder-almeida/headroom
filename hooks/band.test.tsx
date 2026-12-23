@@ -12,6 +12,9 @@ const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 25, 12)
 const at = (ms: number) => new Date(NOW + ms).toISOString()
 
+const ZERO = () => 0
+const WEST = () => 180
+
 const input = (context: number | undefined, rateLimits: Reading['rateLimits']): BandInput => ({
   reading: { context, rateLimits },
   stored: {},
@@ -22,7 +25,7 @@ const input = (context: number | undefined, rateLimits: Reading['rateLimits']): 
   implementers: {},
   config: ladders({}),
   now: NOW,
-  offset: () => 0,
+  offset: ZERO,
 })
 
 const CALM = input(31, [
@@ -394,7 +397,7 @@ describe('readingsOf', () => {
         band: input(52, [FIVE]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 52, level: 'warm', range: '<65%', stage: 1 }, isBurst: false, rise: null },
           windows: [
             {
@@ -416,7 +419,7 @@ describe('readingsOf', () => {
         band: input(10, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -438,7 +441,7 @@ describe('readingsOf', () => {
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) }]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -460,7 +463,7 @@ describe('readingsOf', () => {
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(0) }]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -482,7 +485,7 @@ describe('readingsOf', () => {
         band: input(10, [{ kind: 'five_hour', percentUsed: 30 }]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -504,7 +507,7 @@ describe('readingsOf', () => {
         band: { ...input(52, [FIVE]), latches: BURST.latches },
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 52, level: 'warm', range: '<65%', stage: 1 }, isBurst: true, rise: null },
           windows: [
             {
@@ -526,7 +529,7 @@ describe('readingsOf', () => {
         band: { ...input(52, [FIVE]), trail: [52], latches: BURST.latches },
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 52, level: 'warm', range: '<65%', stage: 1 }, isBurst: true, rise: null },
           windows: [
             {
@@ -544,11 +547,33 @@ describe('readingsOf', () => {
         outs: ['1h44'],
       },
       {
+        name: '[Success] When: the offset is west of UTC ; Should: carry that offset',
+        band: { ...input(10, [FIVE]), offset: WEST },
+        expected: {
+          now: NOW,
+          offset: WEST,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: FIVE,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              out: expect.any(Number),
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: ['1h44'],
+      },
+      {
         name: '[Success] When: the latches are on with samples and a trail ; Should: give the burst rate and the context rise',
         band: { ...BURST, reading: input(52, [FIVE]).reading },
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 52, level: 'warm', range: '<65%', stage: 1 }, isBurst: true, rise: { value: 11, calls: 1 } },
           windows: [
             {
@@ -570,7 +595,7 @@ describe('readingsOf', () => {
         band: { ...BURST, reading: input(52, [FIVE]).reading, latches: {} },
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 52, level: 'warm', range: '<65%', stage: 1 }, isBurst: false, rise: null },
           windows: [
             {
@@ -592,7 +617,7 @@ describe('readingsOf', () => {
         band: input(10, [HOT]),
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -614,7 +639,7 @@ describe('readingsOf', () => {
         band: { ...input(10, [HOT]), stored: { five_hour: { at: NOW - MIN, used: 81, resetsAt: HOT.resetsAt, rate: 1 / HOUR } } },
         expected: {
           now: NOW,
-          offset: expect.any(Function),
+          offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
@@ -634,7 +659,7 @@ describe('readingsOf', () => {
       {
         name: '[Success] When: no context figure ; Should: give stage -1, no range and no burst even with the context latch on',
         band: { ...input(undefined, []), latches: BURST.latches },
-        expected: { now: NOW, offset: expect.any(Function), context: { figure: null, isBurst: false, rise: null }, windows: [] },
+        expected: { now: NOW, offset: ZERO, context: { figure: null, isBurst: false, rise: null }, windows: [] },
         outs: [],
       },
     ] satisfies { name: string; band: BandInput; expected: object; outs: (string | null)[] }[]) {

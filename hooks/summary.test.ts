@@ -90,6 +90,11 @@ describe('summary', () => {
         input: band(10, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }]),
         expected: 'Context is ok at 10%.',
       },
+      {
+        name: '[Success] When: the offset is west of UTC ; Should: print local clock times',
+        input: { ...band(52, [TIGHT_5H]), offset: () => 180 },
+        expected: 'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 10:44.',
+      },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
       expect(summary(readingsOf(row.input)), row.name).toBe(row.expected)
     }
