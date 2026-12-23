@@ -775,6 +775,18 @@ test('[Success] When: a reload sees the armed reset moved within the jitter ; Sh
   expect(prompts).toHaveLength(1)
 })
 
+test('[Success] When: a reload comes after the armed time but before a later reset within the jitter ; Should: stay armed and wake once after the real reset', async ($, on) => {
+  const { prompts, clock } = await timer($, on, {
+    seed: resetIn(-30_000),
+    windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(2 * 60_000) }],
+  })
+
+  await clock.advance(3 * 60_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
+
 test('[Success] When: the timer fires while the current reset is the same reset and still ahead ; Should: re-arm for it and send no prompt yet', async ($, on) => {
   const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
   const { prompts, clock, measure } = await timer($, on, { windows })
