@@ -66,6 +66,12 @@ export type Reading = {
 /** Whether the person answered the current ask: not yet, continue, or block. */
 export type Grant = 'pending' | 'granted' | 'blocked'
 
+/** A subagent that edited a file: its label, its context in tokens when it began editing and at its last report, its last request time and cache lifetime in milliseconds, and when it last reported. */
+export type Implementer = { id: string; label: string; began: number; context: number; lastAt: number | null; ttlMs: number; reportedAt: number }
+
+/** Each implementer, by agent id. */
+export type Implementers = Partial<Record<string, Implementer>>
+
 declare module 'claude-code' {
   interface PluginState {
     headroom: {
