@@ -16,7 +16,7 @@ const band = (
   trail: number[] = [],
   samples: Samples = {},
   latches: Latches = {},
-): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, config: ladders({}), now: NOW, offset: () => 0 })
+): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, implementers: {}, config: ladders({}), now: NOW, offset: () => 0 })
 
 const LIT = { isOn: true, belowSince: null, told: null }
 

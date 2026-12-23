@@ -1,6 +1,6 @@
 # headroom
 
-> headroom is a Claude Code mod (plugin). It shows the context fill and the rate-limit pace in a band above the prompt, forecasts when each rate-limit window runs out, and alerts, asks or blocks tool calls when a level gets high. It reads both numbers from Claude Code itself, starts no process and makes no model call.
+> headroom is a Claude Code mod (plugin). It shows the context fill and the rate-limit pace in a band above the prompt, forecasts when each rate-limit window runs out, and alerts, asks or blocks tool calls when a level gets high. At each subagent report, it tells Claude whether to resume an idle subagent that edited files or to start a fresh one. It reads every number from Claude Code itself, starts no process and makes no model call.
 
 ## Install
 
@@ -19,11 +19,24 @@
   - `▲`/`▼` and a percent: pace, faster or slower than an even spread until the reset.
   - `⧗` and a time: when the window runs out at the current speed. No `⧗` means that the window lasts until its reset.
   - Colors: gray `ok`, yellow `warm`, orange `hot`, red `full`/`over`.
+  - `⟲ <4m`: the cache of the newest idle subagent that edited files stays warm for less than 4 more minutes. Gray: a resume costs less than a fresh agent. Yellow: its context grew past the context where it began to edit.
   - `󰈸` at the end: a burst is on (see Bursts).
 - Select `[-]` at the end of the row to open the full view, and again to close it. The full view opens with the title `headroom`, then rows `now`, `pace`, `level` (for example `warm <65%`: warm until 65%) and `out`, the burst symbol next to the number in burst, then a gray summary line after a blank line. The choice persists across sessions.
 - `/headroom` prints the same reading as text, with the summary line at the end.
 - Summary line example: `Context is warm at 41%, up 12% in the last 5 tool calls. The 5h window is hot at +45% pace and runs out 1h05 before its reset, at 17:35. The last 20 minutes burned 60% per hour, enough to empty it by 16:50. The 7d window is warm at +38% pace and runs out 11h before its reset, on Thursday at 22:00, so 5h is the tighter limit now.` Times are local.
 - Without a Claude subscription there are no rate-limit windows, so only the context level shows.
+
+## Subagents
+
+- An implementer is a subagent that called `Edit`, `Write` or `NotebookEdit`. `began` is its context at its first edit, kept for good.
+- At each subagent report to the main conversation, headroom adds one line per idle implementer: the newest always, older ones only while their cache is warm, three at most. Example: `headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, under the 165k it began editing at; cache warm until 21:14).`
+- The four verdicts:
+  - Warm cache, context at or under `began`: resume, cheaper than a fresh agent.
+  - Warm cache, context over `began`: resume before the cache goes cold.
+  - Cold cache, context at or under `began`: resume, no dearer than a fresh agent.
+  - Cold cache, context over `began`: start a fresh agent.
+- The cache stays warm 5 minutes after the last request, or 1 hour when the request asked for it.
+- The full view lists the three newest idle implementers with their context, `began` and cache.
 
 ## Levels and actions
 
@@ -70,6 +83,7 @@
 - Forecast: `forecast_5h_half_life_minutes` (60), `forecast_7d_half_life_hours` (24).
 - Other: `pace_warmup_percent` (10, below 100), `reset_jitter_minutes` (5), `wake_delay_seconds` (60).
 - A value out of range stops headroom from loading, and names the field.
+- `agents_note` (default `true`): the resume note, the `⟲` segment and the full-view block. Off: none of them; headroom still records implementers.
 - `wake_at` (default 75): when the 5-hour window passes this percent, headroom sends a prompt with a fresh reading at the window's reset. `0` turns it off.
 
 ## Upgrade from 0.x

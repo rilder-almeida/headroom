@@ -6,7 +6,7 @@ A gauge for your Claude Code session. headroom shows how full the context window
 ●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h        [-]
 ```
 
-headroom reads both numbers from Claude Code itself. It starts no extra process and makes no model call.
+headroom also tells Claude, at each subagent report, whether it costs less to resume an idle subagent or to start a fresh one. headroom reads every number from Claude Code itself. It starts no extra process and makes no model call.
 
 ## Contents
 
@@ -19,6 +19,7 @@ headroom reads both numbers from Claude Code itself. It starts no extra process 
 - [Margins](#margins)
 - [Bursts](#bursts)
 - [The summary line](#the-summary-line)
+- [Subagents](#subagents)
 - [The burst symbol and its font](#the-burst-symbol-and-its-font)
 - [The run-out forecast](#the-run-out-forecast)
 - [The `/headroom` command](#the-headroom-command)
@@ -55,6 +56,14 @@ While a burst is on (a sudden spike in spend or in context fill, see [Bursts](#b
 ●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h   󰈸   [-]
 ```
 
+While a subagent that edited files waits with a warm cache, the row shows `⟲` and the time that its cache stays warm, before the burst symbol:
+
+```
+●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h   ⟲ <4m   [-]
+```
+
+`⟲ <4m` means that the cache of the newest idle subagent goes cold in less than 4 minutes. In gray, a resume of that subagent costs less than a fresh agent. In yellow, the subagent grew past the context where it began to edit, so resume it before its cache goes cold or start a fresh agent. See [Subagents](#subagents).
+
 The color tells you the level at a glance:
 
 | Color | Level | What it means |
@@ -85,11 +94,11 @@ Each row answers one question:
 | `level` | Which level is it at, and where does the next level start? |
 | `out` | When does the window run out at the current speed? |
 
-In the full view, the burst symbol sits next to the number in burst: the context `now` cell, or the `pace` cell of a window. Below the rows, after a blank line, [the summary line](#the-summary-line) says the same in one paragraph, in gray.
+In the full view, the burst symbol sits next to the number in burst: the context `now` cell, or the `pace` cell of a window. While a subagent waits idle, a block of [subagents](#subagents) follows the rows after a blank row. Below the rows, after a blank line, [the summary line](#the-summary-line) says the same in one paragraph, in gray.
 
 ## What headroom watches
 
-headroom watches two numbers.
+headroom watches two numbers for the session. It also watches the subagents that edit files, see [Subagents](#subagents).
 
 Context fill is the part of the context window that the conversation uses. When it is high, the model has less room for new work, and a fresh session is cheaper.
 
@@ -239,6 +248,53 @@ Context is warm at 41%, up 12% in the last 5 tool calls. The 5h window is hot at
 - When both windows run out before their reset, the last part names the window that runs out first.
 - Times are in the local time of your machine.
 
+## Subagents
+
+An implementer is a subagent that called `Edit`, `Write` or `NotebookEdit` at least once. headroom records only implementers. A reviewer or a search agent gets no line.
+
+For each implementer, headroom records its context in tokens at its first file edit (`began`). This number is the agent's own, and headroom never changes it, also when you resume the agent. At each report of the agent, headroom also records its current context, the time of its last request, and the lifetime of its prompt cache. The prompt cache is the copy of the conversation that the API keeps for a short time, so that a resumed agent costs less. It stays warm for 5 minutes after the last request, or for 1 hour when the request asked for that lifetime.
+
+headroom compares the context of the agent with `began`. A fresh agent must read its brief and the code again before it edits, so `began` stands for the cost of a fresh agent on that task.
+
+### The note on each report
+
+When a subagent report reaches the main conversation, headroom adds a blank line and one line for each idle implementer. An implementer is idle when it reported and does not run now. The newest one always gets a line. An older one gets a line only while its cache is warm. The lines come newest first, three at most.
+
+Each line gives one of four verdicts:
+
+| Cache | Context | Verdict |
+|---|---|---|
+| warm | at or under `began` | Resume it. This is cheaper than a fresh agent. |
+| warm | over `began` | Resume it before its cache goes cold. After that, a fresh agent is cheaper. |
+| cold | at or under `began` | Resume it. This costs no more than a fresh agent. |
+| cold | over `began` | Start a fresh agent. This is cheaper than a resume. |
+
+For example:
+
+```
+headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, under the 165k it began editing at; cache warm until 21:14).
+```
+
+The label is the name of the agent, or its description when it has no name. The code in parentheses is the first 7 characters of its id. The time is local. headroom adds no note to a report that another mod consumed, or to a report that goes to a subagent.
+
+### The band
+
+On the band, an implementer is idle when it reported and called no tool after that report.
+
+The compact row shows `⟲ <4m` for the newest idle implementer while its cache is warm. The time is an upper bound in whole minutes: with 3m12 or 3m00 left, the row shows `<4m`. With less than one minute left, it shows `<1m`. The segment goes when that cache goes cold, also when an older implementer is still warm. The segment is gray while the context of the agent is at or under `began`, and yellow when the context is over `began`.
+
+The full view ends with a block for the three newest idle implementers, warm or cold:
+
+```
+agents          context   began at   cache
+fix-r3          150k      165k       warm <4m
+impl-p2         260k      165k       cold
+```
+
+A label longer than 15 characters is cut.
+
+To turn off the note, the segment and the block, set `agents_note` to `false`. headroom still records the implementers.
+
 ## The burst symbol and its font
 
 The default burst symbol `󰈸` is the fire icon of the Nerd Fonts (`nf-md-fire`, U+F0238). Your terminal must use a Nerd Font to show it. With another font, it shows as an empty box.
@@ -289,7 +345,7 @@ Open `/config` and find the headroom rows. Each level has two fields:
 
 The thresholds of one number must go up from level to level. If they do not, headroom does not load and names the fields.
 
-The other fields tune the bursts, the margins, the forecast and the reset timer:
+The other fields tune the bursts, the margins, the forecast, the reset timer and the subagent note:
 
 | Key | Default | What it sets |
 |---|---|---|
@@ -308,6 +364,7 @@ The other fields tune the bursts, the margins, the forecast and the reset timer:
 | `reset_jitter_minutes` | 5 | How far apart two reset times can be and still name the same window. |
 | `wake_delay_seconds` | 60 | How long after the 5-hour reset the reset timer wakes the session. |
 | `wake_at` | 75 | See [Reset timer](#reset-timer). |
+| `agents_note` | `true` | Whether headroom adds the resume note to subagent reports and shows idle implementers on the band. See [Subagents](#subagents). |
 
 If a value is out of range, headroom does not load and names the field.
 

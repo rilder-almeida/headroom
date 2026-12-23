@@ -1397,3 +1397,162 @@ describe('the resume note', () => {
     })
   }
 })
+
+type TickStep =
+  | { list: AgentInfo[] }
+  | { edit: string }
+  | { call: string }
+  | { report: string }
+  | { advance: number }
+  | { end: true }
+  | { start: true }
+  | { look: true }
+  | { count: true }
+  | { breakTick: true }
+
+type TickRow = { name: string; options: PluginOptions; steps: TickStep[]; segments: (string | null)[]; draws: number; fail: { logs: string[] } | undefined }
+
+const LEFT_3M12 = { lastRequest: { at: NOW - 108_000, model: 'claude-opus-5-5', cacheTtl: '5m' as const } }
+
+describe('the resume segment over time', () => {
+  const rows: TickRow[] = [
+    {
+      name: '[Success] When: the bound of the idle implementer crosses a minute ; Should: redraw the band once, one minute lower',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { advance: 12_000 }, { look: true }, { advance: 1 }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m', '⟲ <3m'],
+      draws: 1,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the cache of the idle implementer reaches its deadline ; Should: drop the segment then and redraw no more',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', { lastRequest: { at: NOW - 270_000, model: 'claude-opus-5-5', cacheTtl: '5m' } })] },
+        { edit: A },
+        { report: A },
+        { look: true },
+        { count: true },
+        { advance: 30_000 },
+        { look: true },
+        { advance: 10 * MIN },
+      ],
+      segments: ['⟲ <1m', null],
+      draws: 1,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the idle implementer calls a tool again ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { call: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: an agent with no entry calls a tool ; Should: leave the band undrawn',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { count: true }, { call: B }],
+      segments: [],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the session ends ; Should: cancel the timer',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { end: true }, { advance: 0 }, { count: true }, { advance: 10 * MIN }],
+      segments: [],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the session starts again with a warm idle implementer ; Should: arm the timer again',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { end: true }, { start: true }, { advance: 0 }, { count: true }, { advance: 12_001 }, { look: true }],
+      segments: ['⟲ <3m'],
+      draws: 1,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: agents_note is off ; Should: show no segment and run no timer',
+      options: { agents_note: false },
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: [null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Fail] When: the redraw write fails ; Should: log it, keep the segment and stop the timer',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { breakTick: true }, { count: true }, { advance: 12_001 }, { look: true }],
+      segments: ['⟲ <4m'],
+      draws: 1,
+      fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
+    },
+  ]
+
+  for (const row of rows) {
+    test(row.name, { options: row.options }, async ($, on) => {
+      const clock = mock.clock(on, { now: NOW })
+      const listed: { now: AgentInfo[] } = { now: [] }
+      const logs: string[] = []
+      const seen: (string | null)[] = []
+      const drawn = { count: 0 }
+      const broken = { tick: false }
+
+      on('agent.list', () => ({ value: listed.now }))
+      on('tool.call', () => ({ result: {} }))
+      on('agent.report', (_, e) => ({ text: e.text }))
+      on('session.end', () => ({ sessionId: 's1' }))
+      on('state.set', (_, e, next) => {
+        if (broken.tick && e.key === 'tick') {
+          return { deny: 'tick down' }
+        }
+
+        return next(e)
+      })
+      on('ui.log', (_, e) => {
+        logs.push(e.text)
+
+        return { value: undefined }
+      })
+      on('ui.render', ($, e) => {
+        drawn.count += 1
+        const { Text } = $.ui.resolve(e)
+
+        return <Text>engine</Text>
+      })
+      await start(on, $)
+      const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+      for (const [i, step] of row.steps.entries()) {
+        if ('list' in step) {
+          listed.now = step.list
+        } else if ('edit' in step) {
+          await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b', tool_use_id: `call-${i}`, agentId: step.edit })
+        } else if ('call' in step) {
+          await $.tool.call({ tool: 'Read', file_path: '/a.ts', tool_use_id: `call-${i}`, agentId: step.call })
+        } else if ('report' in step) {
+          await $.agent.report(toMain(step.report))
+        } else if ('advance' in step) {
+          await clock.advance(step.advance)
+        } else if ('end' in step) {
+          await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } })
+        } else if ('start' in step) {
+          await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+        } else if ('look' in step) {
+          seen.push((await band.find({ type: 'Text', text: /^\s*⟲ <\d+m$/ }))?.text.trim() ?? null)
+        } else if ('count' in step) {
+          drawn.count = 0
+        } else {
+          broken.tick = true
+        }
+      }
+
+      expect(seen).toEqual(row.segments)
+      expect(logs).toEqual(row.fail?.logs ?? [])
+      expect(drawn.count).toBe(row.draws)
+      await band.unmount()
+    })
+  }
+})

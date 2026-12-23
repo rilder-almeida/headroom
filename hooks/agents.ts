@@ -70,6 +70,15 @@ const newestFirst = (all: Implementers): Implementer[] =>
     .filter((one): one is Implementer => one !== undefined)
     .sort((a, b) => b.reportedAt - a.reportedAt)
 
+const isIdle = (one: Implementer): boolean => one.reportedAt > 0 && one.calledAt <= one.reportedAt
+
+/** The implementers idle on screen: reported, with no tool call since that report. */
+export const idleOf = (all: Implementers): Implementers =>
+  Object.fromEntries(Object.entries(all).filter(([, one]) => one !== undefined && isIdle(one)))
+
+/** The most recently reported idle implementer, or undefined with none. */
+export const newestIdle = (all: Implementers): Implementer | undefined => newestFirst(idleOf(all))[0]
+
 /** The resume lines of the given idle implementers: the most recently reported always, each older one only while its cache is warm, newest first, at most three; empty with none. */
 export const notesOf = (all: Implementers, now: number, at: (ms: number) => string): string =>
   newestFirst(all)

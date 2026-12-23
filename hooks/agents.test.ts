@@ -18,6 +18,7 @@ const one = (context: number, lastAt: number | null, extra: Partial<Implementer>
   lastAt,
   ttlMs: 5 * MIN,
   reportedAt: NOW,
+  calledAt: 0,
   ...extra,
 })
 
@@ -162,16 +163,16 @@ describe('refresh', () => {
     [
       '[Success] When: a named agent with a request ; Should: copy its numbers and keep began',
       info({ name: 'impl-p2', tokenCount: 210_000, usage: [out(10_000)], lastRequest: { at: NOW - MIN, model: 'm', cacheTtl: '1h' } }),
-      { id: ID, label: 'impl-p2', began: 165_000, context: 200_000, lastAt: NOW - MIN, ttlMs: 60 * MIN, reportedAt: NOW },
+      { id: ID, label: 'impl-p2', began: 165_000, context: 200_000, lastAt: NOW - MIN, ttlMs: 60 * MIN, reportedAt: NOW, calledAt: NOW - 5 * MIN },
     ],
     [
       '[Success] When: an unnamed agent with no request ; Should: take its description and no last time',
       info({ tokenCount: 90_000 }),
-      { id: ID, label: 'fix round three', began: 165_000, context: 90_000, lastAt: null, ttlMs: 5 * MIN, reportedAt: NOW },
+      { id: ID, label: 'fix round three', began: 165_000, context: 90_000, lastAt: null, ttlMs: 5 * MIN, reportedAt: NOW, calledAt: NOW - 5 * MIN },
     ],
   ] as const) {
     test(name, () => {
-      expect(refresh(one(1, NOW - 9 * MIN, { reportedAt: NOW - 9 * MIN, ttlMs: 1 }), input, NOW)).toEqual(expected)
+      expect(refresh(one(1, NOW - 9 * MIN, { reportedAt: NOW - 9 * MIN, ttlMs: 1, calledAt: NOW - 5 * MIN }), input, NOW)).toEqual(expected)
     })
   }
 })

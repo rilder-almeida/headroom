@@ -1,9 +1,10 @@
+import type { Color } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { compact, full, plain } from './band'
 import type { BandInput } from './band'
 import { ladders } from './config'
-import type { Reading } from '../types'
+import type { Implementer, Reading } from '../types'
 
 const MIN = 60_000
 const HOUR = 3_600_000
@@ -17,6 +18,7 @@ const input = (context: number | undefined, rateLimits: Reading['rateLimits']): 
   trail: [],
   latches: {},
   held: {},
+  implementers: {},
   config: ladders({}),
   now: NOW,
   offset: () => 0,
@@ -137,6 +139,167 @@ describe('burst in the compact row', () => {
 
       expect(last?.text.trim() === expected ? last?.color : undefined).toBe(expected === undefined ? undefined : 'error')
       expect(plain(compact(band)).endsWith(`   ${expected ?? ''}`)).toBe(expected !== undefined)
+    })
+  }
+})
+
+const implementer = (id: string, label: string, left: number, extra: Partial<Implementer> = {}): Implementer => ({
+  id,
+  label,
+  began: 165_000,
+  context: 150_000,
+  lastAt: NOW + left - 5 * MIN,
+  ttlMs: 5 * MIN,
+  reportedAt: NOW - MIN,
+  calledAt: 0,
+  ...extra,
+})
+
+const CALM_ROW = '●○○○  │  5h ▼8%   7d ▲4% ⧗ 3d5h'
+
+describe('the resume segment in the compact row', () => {
+  for (const row of [
+    {
+      name: '[Success] When: the newest idle implementer has 3m12 left under began ; Should: end the row with ⟲ <4m in the ok color',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000) } },
+      expected: `${CALM_ROW}   ⟲ <4m`,
+      color: 'inactive',
+    },
+    {
+      name: '[Success] When: the newest idle implementer has 3m00 left ; Should: still show ⟲ <4m',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 180_000) } },
+      expected: `${CALM_ROW}   ⟲ <4m`,
+      color: 'inactive',
+    },
+    {
+      name: '[Success] When: the newest idle implementer is past began ; Should: draw the segment in warning',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000, { context: 170_000 }) } },
+      expected: `${CALM_ROW}   ⟲ <4m`,
+      color: 'warning',
+    },
+    {
+      name: '[Success] When: every cache is cold ; Should: draw the row of today',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', -MIN), b: implementer('b', 'impl-p2', 0, { reportedAt: NOW - 2 * MIN }) } },
+      expected: CALM_ROW,
+      color: undefined,
+    },
+    {
+      name: '[Success] When: the newest idle implementer is cold and an older one warm ; Should: draw no segment',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', -MIN), b: implementer('b', 'impl-p2', 192_000, { reportedAt: NOW - 2 * MIN }) } },
+      expected: CALM_ROW,
+      color: undefined,
+    },
+    {
+      name: '[Success] When: the newest reported implementer called a tool since its report ; Should: follow the newest idle one',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000, { calledAt: NOW }), b: implementer('b', 'impl-p2', MIN, { reportedAt: NOW - 2 * MIN }) } },
+      expected: `${CALM_ROW}   ⟲ <2m`,
+      color: 'inactive',
+    },
+    {
+      name: '[Success] When: the implementer called a tool in the same millisecond as its report ; Should: count it idle',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000, { calledAt: NOW - MIN }) } },
+      expected: `${CALM_ROW}   ⟲ <4m`,
+      color: 'inactive',
+    },
+    {
+      name: '[Success] When: the only implementer never reported ; Should: draw the row of today',
+      band: { ...CALM, implementers: { a: implementer('a', 'fix-r3', 192_000, { reportedAt: 0 }) } },
+      expected: CALM_ROW,
+      color: undefined,
+    },
+    {
+      name: '[Success] When: no implementer is recorded ; Should: draw the row of today',
+      band: CALM,
+      expected: CALM_ROW,
+      color: undefined,
+    },
+    {
+      name: '[Success] When: agents_note is off ; Should: draw the row of today',
+      band: { ...CALM, config: ladders({ agents_note: false }), implementers: { a: implementer('a', 'fix-r3', 192_000) } },
+      expected: CALM_ROW,
+      color: undefined,
+    },
+    {
+      name: '[Success] When: a burst is on ; Should: put the segment before the burst symbol',
+      band: { ...BURST, implementers: { a: implementer('a', 'fix-r3', 192_000) } },
+      expected: `●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h   ⟲ <4m   ${FIRE}`,
+      color: 'inactive',
+    },
+  ] satisfies { name: string; band: BandInput; expected: string; color: Color | undefined }[]) {
+    test(row.name, () => {
+      const spans = compact(row.band)
+
+      expect(plain(spans)).toBe(row.expected)
+      expect(spans.find(span => span.text.includes('⟲'))?.color).toBe(row.color)
+    })
+  }
+})
+
+const WARM_FULL = [
+  'context                   │            5h               7d',
+  'now    52%                │ now        61%              44%',
+  'level  warm <65%          │ pace       +12%             +39%',
+  '                          │ level      ok <20%          warm <50%',
+  '                          │ out        1h44             2d 19h',
+]
+
+const AGENTS_HEAD = 'agents          context   began at   cache'
+
+describe('the implementers block in the full view', () => {
+  for (const row of [
+    {
+      name: '[Success] When: one warm and one cold idle implementer ; Should: end with a blank row and the block',
+      band: { ...WARM, implementers: { a: implementer('a', 'fix-r3', 192_000), b: implementer('b', 'impl-p2', -MIN, { context: 260_000, reportedAt: NOW - 2 * MIN }) } },
+      expected: [...WARM_FULL, ' ', AGENTS_HEAD, 'fix-r3          150k      165k       warm <4m', 'impl-p2         260k      165k       cold'],
+    },
+    {
+      name: '[Success] When: four idle implementers ; Should: list the three most recently reported',
+      band: {
+        ...WARM,
+        implementers: {
+          a: implementer('a', 'first', 192_000, { reportedAt: NOW - 4 * MIN }),
+          b: implementer('b', 'second', 192_000, { reportedAt: NOW - MIN }),
+          c: implementer('c', 'third', 192_000, { reportedAt: NOW - 3 * MIN }),
+          d: implementer('d', 'fourth', 192_000, { reportedAt: NOW - 2 * MIN }),
+        },
+      },
+      expected: [
+        ...WARM_FULL,
+        ' ',
+        AGENTS_HEAD,
+        'second          150k      165k       warm <4m',
+        'fourth          150k      165k       warm <4m',
+        'third           150k      165k       warm <4m',
+      ],
+    },
+    {
+      name: '[Success] When: one implementer works again and one is idle ; Should: list the idle one only',
+      band: { ...WARM, implementers: { a: implementer('a', 'busy', 192_000, { calledAt: NOW }), b: implementer('b', 'idle', 192_000, { reportedAt: NOW - 2 * MIN }) } },
+      expected: [...WARM_FULL, ' ', AGENTS_HEAD, 'idle            150k      165k       warm <4m'],
+    },
+    {
+      name: '[Success] When: the only implementer works again ; Should: draw the full view of today',
+      band: { ...WARM, implementers: { a: implementer('a', 'busy', 192_000, { calledAt: NOW }) } },
+      expected: WARM_FULL,
+    },
+    {
+      name: '[Success] When: no implementer is recorded ; Should: draw the full view of today',
+      band: WARM,
+      expected: WARM_FULL,
+    },
+    {
+      name: '[Success] When: agents_note is off ; Should: draw the full view of today',
+      band: { ...WARM, config: ladders({ agents_note: false }), implementers: { a: implementer('a', 'fix-r3', 192_000) } },
+      expected: WARM_FULL,
+    },
+    {
+      name: '[Success] When: no rate-limit window and an idle implementer ; Should: end the context block with the implementers block',
+      band: { ...SOLO, implementers: { a: implementer('a', 'fix-r3', 192_000) } },
+      expected: ['context', 'now    52%', 'level  warm <65%', ' ', AGENTS_HEAD, 'fix-r3          150k      165k       warm <4m'],
+    },
+  ] satisfies { name: string; band: BandInput; expected: string[] }[]) {
+    test(row.name, () => {
+      expect(full(row.band).map(plain)).toEqual(row.expected)
     })
   }
 })
