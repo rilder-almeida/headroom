@@ -1345,7 +1345,7 @@ test('[Success] When: a stored value cannot be read at start ; Should: log it an
   })
   on('store.get', (_, e) => {
     if (e.key === failing.key) {
-      throw new Error('disk')
+      return { deny: 'disk down' }
     }
 
     return { value: undefined }
@@ -1357,17 +1357,17 @@ test('[Success] When: a stored value cannot be read at start ; Should: log it an
     {
       name: '[Success] When: the stored forecast cannot be read ; Should: log it as unreadable by the store',
       key: 'forecast',
-      log: 'headroom: its stored forecast could not be read: HooksError: no implementation for store.get',
+      log: 'headroom: its stored forecast could not be read: HooksError: headroom: $.store.get: disk down',
     },
     {
       name: '[Success] When: the stored burst samples cannot be read ; Should: log it as unreadable by the store',
       key: 'samples',
-      log: 'headroom: its stored burst samples could not be read: HooksError: no implementation for store.get',
+      log: 'headroom: its stored burst samples could not be read: HooksError: headroom: $.store.get: disk down',
     },
     {
       name: '[Success] When: the stored burst state cannot be read ; Should: log it as unreadable by the store',
       key: 'burst',
-      log: 'headroom: its stored burst state could not be read: HooksError: no implementation for store.get',
+      log: 'headroom: its stored burst state could not be read: HooksError: headroom: $.store.get: disk down',
     },
   ] satisfies { name: string; key: string; log: string }[]) {
     failing.key = row.key
