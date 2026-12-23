@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, TurnUsage } from 'claude-code'
+import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, ToolCallResult, TurnUsage } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 const HOUR = 3_600_000
@@ -1133,6 +1133,7 @@ type Step =
   | { report: AgentReportInput; isConsumed?: boolean }
   | { advance: number }
   | { lists: number }
+  | { send: string; answer: ToolCallResult }
 
 const warmA = (context: string, began: string, until: number) =>
   `headroom: resume impl-a (agentaa): cheaper than a fresh agent (${context} context, under the ${began} it began editing at; cache warm until ${hhmm(until)}).`
@@ -1352,6 +1353,34 @@ describe('the resume note', () => {
       fail: undefined,
     },
     {
+      name: '[Success] When: the main session sends to the idle implementer and the send is denied ; Should: keep its line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'reviewer-b')] },
+        { edit: A },
+        { report: toMain(A) },
+        { advance: MIN },
+        { send: A, answer: { deny: 'refused' } },
+        { report: toMain(B) },
+      ],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session sends to the idle implementer and the send fails ; Should: keep its line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'reviewer-b')] },
+        { edit: A },
+        { report: toMain(A) },
+        { advance: MIN },
+        { send: A, answer: { result: {}, isError: true } },
+        { report: toMain(B) },
+      ],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
       name: '[Success] When: an idle implementer never reported ; Should: give it no line',
       options: {},
       steps: [{ list: [agent(A, 'impl-a'), agent(B, 'impl-b')] }, { edit: A }, { edit: B }, { report: toMain(A) }],
@@ -1465,10 +1494,12 @@ describe('the resume note', () => {
 
         return { value: listed.now }
       })
+      const answers: { next: ToolCallResult } = { next: { result: {} } }
+
       on('tool.call', (_, e) => {
         ran.push(e.tool_use_id ?? e.tool)
 
-        return { result: {} }
+        return answers.next
       })
       on('agent.report', (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }))
       on('ui.log', (_, e) => {
@@ -1492,6 +1523,13 @@ describe('the resume note', () => {
         } else if ('report' in step) {
           consumes.next = step.isConsumed === true
           got.push(await $.agent.report(step.report))
+        } else if ('send' in step) {
+          const id = `call-${i}`
+
+          edits.push(id)
+          answers.next = step.answer
+          expect(await $.tool.call({ tool: 'SendMessage', to: step.send, message: 'go on', tool_use_id: id })).toEqual(step.answer)
+          answers.next = { result: {} }
         } else if ('lists' in step) {
           expect(counted.lists).toBe(step.lists)
         } else {
@@ -1512,7 +1550,7 @@ type TickStep =
   | { list: AgentInfo[] }
   | { edit: string }
   | { call: string }
-  | { send: unknown; from?: string }
+  | { send: unknown; from?: string; answer?: ToolCallResult }
   | { report: string }
   | { advance: number }
   | { end: true }
@@ -1590,6 +1628,46 @@ describe('the resume segment over time', () => {
       fail: undefined,
     },
     {
+      name: '[Success] When: the main session resumes the idle implementer and the send is denied ; Should: keep the segment',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { count: true }, { send: A, answer: { deny: 'refused' } }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m'],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes the idle implementer and the send fails ; Should: keep the segment',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { count: true }, { send: A, answer: { result: {}, isError: true } }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m'],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes the idle implementer by its name with a ref suffix ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a [r1]' }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes the idle implementer by its id with a ref suffix ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: `${A} [r1]` }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the main session resumes an implementer whose name holds brackets ; Should: drop the segment and redraw no more',
+      options: {},
+      steps: [{ list: [agent(A, 'fix [p2] impl', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'fix [p2] impl' }, { look: true }, { count: true }, { advance: 10 * MIN }],
+      segments: ['⟲ <4m', null],
+      draws: 0,
+      fail: undefined,
+    },
+    {
       name: '[Success] When: the main session sends to a name no implementer holds ; Should: keep the segment',
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { count: true }, { send: 'reviewer-b' }, { look: true }],
@@ -1602,7 +1680,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { advance: 1_000 }, { count: true }, { send: A, from: B }, { look: true }],
       segments: ['⟲ <4m'],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -1633,8 +1711,8 @@ describe('the resume segment over time', () => {
     {
       name: '[Success] When: an agent with no entry calls a tool ; Should: leave the band undrawn',
       options: {},
-      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { count: true }, { call: B }],
-      segments: [],
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { call: B }, { look: true }],
+      segments: ['⟲ <4m', '⟲ <4m'],
       draws: 0,
       fail: undefined,
     },
@@ -1813,7 +1891,9 @@ describe('the resume segment over time', () => {
       }
 
       on('agent.list', () => ({ value: listed.now }))
-      on('tool.call', () => ({ result: {} }))
+      const answers: { next: ToolCallResult } = { next: { result: {} } }
+
+      on('tool.call', () => answers.next)
       on('agent.report', (_, e) => ({ text: e.text }))
       on('session.end', () => ({ sessionId: 's1' }))
       on('state.set', async (_, e, next) => {
@@ -1884,7 +1964,9 @@ describe('the resume segment over time', () => {
         } else if ('call' in step) {
           await $.tool.call({ tool: 'Read', file_path: '/a.ts', tool_use_id: `call-${i}`, agentId: step.call })
         } else if ('send' in step) {
-          expect(await $.tool.call({ tool: 'SendMessage', to: step.send, message: 'go on', tool_use_id: `call-${i}`, agentId: step.from })).toEqual({ result: {} })
+          answers.next = step.answer ?? { result: {} }
+          expect(await $.tool.call({ tool: 'SendMessage', to: step.send, message: 'go on', tool_use_id: `call-${i}`, agentId: step.from })).toEqual(answers.next)
+          answers.next = { result: {} }
         } else if ('report' in step) {
           await $.agent.report(toMain(step.report))
         } else if ('advance' in step) {

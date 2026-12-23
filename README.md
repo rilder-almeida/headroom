@@ -256,7 +256,7 @@ For each implementer, headroom records its context in tokens at its first file e
 
 headroom compares the context of the agent with `began`. A fresh agent must read its brief and the code again before it edits, so `began` stands for the cost of a fresh agent on that task.
 
-An implementer is idle when it reported and called no tool after that report. When the main session sends a message to an implementer with `SendMessage`, by its id or by its name, headroom counts that message as a tool call of the agent. So the agent is not idle from the moment you resume it.
+An implementer is idle when it reported and called no tool after that report. When the main session sends a message to an implementer with `SendMessage`, by its id or by its name, headroom counts that message as a tool call of the agent. The id or the name can end with the ` [<ref>]` that `ListAgents` shows. headroom counts the message only when the send runs with no error. So the agent is not idle from the moment you resume it.
 
 ### The note on each report
 

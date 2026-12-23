@@ -468,6 +468,10 @@ const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
 }
 
 const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
+  if ((await read($, implementers))[id] === undefined) {
+    return
+  }
+
   const now = await $.clock.now()
 
   await update($, implementers, prev => {
@@ -478,13 +482,16 @@ const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
   await track($, config)
 }
 
+const REF = / \[[^\]]*\]$/
+
 const resumed = async ($: EngineInterface, config: Ladders, to: unknown) => {
   if (typeof to !== 'string') {
     return
   }
 
   const all = await read($, implementers)
-  const ids = all[to] !== undefined ? [to] : (await $.agent.list()).filter(one => one.name === to).map(one => one.id)
+  const key = to.replace(REF, '')
+  const ids = all[key] !== undefined ? [key] : (await $.agent.list()).filter(one => one.name === key).map(one => one.id)
 
   for (const id of ids) {
     await stamp($, config, id)
@@ -693,13 +700,15 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
-    if (e.agentId === undefined && e.tool === 'SendMessage') {
+    const result = await next(e)
+
+    if (e.agentId === undefined && e.tool === 'SendMessage' && result.deny === undefined && result.isError !== true) {
       await resumed($, config, e.to).catch((error: unknown) => {
         $.ui.log(`headroom: the resumed agent could not be stamped: ${String(error)}`, { to: 'debug' })
       })
     }
 
-    return next(e)
+    return result
   })
 
   on('agent.report', async ($, e, next) => {

@@ -29,7 +29,7 @@
 ## Subagents
 
 - An implementer is a subagent that called `Edit`, `Write` or `NotebookEdit`. `began` is its context at its first edit, kept for good.
-- An implementer is idle when it reported and called no tool after that report. A main-session `SendMessage` to it, by id or name, counts as its tool call.
+- An implementer is idle when it reported and called no tool after that report. A main-session `SendMessage` to it, by id or name (a trailing ` [<ref>]` is ignored), counts as its tool call once the send runs with no error.
 - At each subagent report to the main conversation, headroom adds one line per idle implementer that Claude Code does not list as `running`, `waiting` or `pending` (the reporting agent always counts): the newest always, older ones only while their cache is warm, three at most. Example: `headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, under the 165k it began editing at; cache warm until 21:14).`
 - The four verdicts:
   - Warm cache, context at or under `began`: resume, cheaper than a fresh agent.
