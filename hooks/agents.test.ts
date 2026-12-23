@@ -161,6 +161,7 @@ describe('notesOf', () => {
   for (const [name, input, expected] of [
     ['[Success] When: four implementers ; Should: give the three most recently reported, newest first', four, ['second', 'fourth', 'third']],
     ['[Success] When: no implementers ; Should: give no note', {}, []],
+    ['[Success] When: an id with no entry ; Should: skip it', { a: undefined, b: one(150_000, null) }, ['fix-r3']],
   ] as const) {
     test(name, () => {
       const text = notesOf(input, NOW, at)

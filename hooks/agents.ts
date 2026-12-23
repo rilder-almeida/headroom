@@ -33,7 +33,7 @@ export const refresh = (prev: Implementer, info: AgentInfo, now: number): Implem
   reportedAt: now,
 })
 
-const isWarm = (deadline: number | null, now: number): deadline is number => deadline !== null && deadline > now
+const isWarm = (deadline: number | null, now: number): deadline is number => (deadline ?? now) > now
 
 const thousands = (tokens: number): string => `${Math.round(tokens / 1000)}k`
 
