@@ -1132,6 +1132,7 @@ type Step =
   | { edit: string | null; tool?: 'Edit' | 'Read' }
   | { report: AgentReportInput; isConsumed?: boolean }
   | { advance: number }
+  | { lists: number }
 
 const warmA = (context: string, began: string, until: number) =>
   `headroom: resume impl-a (agentaa): cheaper than a fresh agent (${context} context, under the ${began} it began editing at; cache warm until ${hhmm(until)}).`
@@ -1283,6 +1284,49 @@ describe('the resume note', () => {
       fail: undefined,
     },
     {
+      name: '[Success] When: an idle implementer is gone from the agent list ; Should: give it its line after the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a')] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [{ text: `done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the reporting implementer is gone from the agent list ; Should: still make it the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(A) },
+        { advance: MIN },
+        { report: toMain(B) },
+        { list: [] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+        { text: `done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: an implementer edits twice ; Should: read the agent list once',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: A }, { edit: A }, { lists: 1 }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
       name: '[Fail] When: the agent list fails ; Should: run the call, deliver the report unchanged and log both',
       options: {},
       steps: [{ list: 'broken' }, { edit: A }, { report: toMain(A) }],
@@ -1302,8 +1346,11 @@ describe('the resume note', () => {
       const consumes = { next: false }
       const got: AgentReportResult[] = []
       const edits: string[] = []
+      const counted = { lists: 0 }
 
       on('agent.list', () => {
+        counted.lists += 1
+
         if (listed.now === 'broken') {
           throw new Error('list down')
         }
@@ -1337,6 +1384,8 @@ describe('the resume note', () => {
         } else if ('report' in step) {
           consumes.next = step.isConsumed === true
           got.push(await $.agent.report(step.report))
+        } else if ('lists' in step) {
+          expect(counted.lists).toBe(step.lists)
         } else {
           await clock.advance(step.advance)
         }

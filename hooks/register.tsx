@@ -382,6 +382,10 @@ const measure = async (
 }
 
 const begin = async ($: EngineInterface, id: string) => {
+  if ((await read($, implementers))[id] !== undefined) {
+    return
+  }
+
   const info = (await $.agent.list()).find(one => one.id === id)
 
   if (info === undefined) {
@@ -400,7 +404,11 @@ const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
   const all = await update($, implementers, prev => {
     const mine = prev[id]
 
-    return mine === undefined || info === undefined ? prev : { ...prev, [id]: refresh(mine, info, now) }
+    if (mine === undefined) {
+      return prev
+    }
+
+    return { ...prev, [id]: info === undefined ? { ...mine, reportedAt: now } : refresh(mine, info, now) }
   })
   const idle: Implementers = Object.fromEntries(
     Object.entries(all).filter(

@@ -266,6 +266,6 @@ describe('agentRows', () => {
   })
 })
 
-test('[Success] When: the edit tools are listed ; Should: name the four that write files', () => {
-  expect(EDITS).toEqual(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+test('[Success] When: the edit tools are listed ; Should: name the three that write files', () => {
+  expect(EDITS).toEqual(['Edit', 'Write', 'NotebookEdit'])
 })

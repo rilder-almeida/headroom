@@ -12,7 +12,7 @@ const HEADER = ['agents', 'context', 'began at', 'cache']
 const WIDTHS = [16, 10, 11]
 
 /** The tools whose first call makes a subagent an implementer. */
-export const EDITS: readonly string[] = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+export const EDITS: readonly string[] = ['Edit', 'Write', 'NotebookEdit']
 
 /** An agent's context in tokens: its token count less all its output, never below 0. */
 export const contextOf = (info: Pick<AgentInfo, 'tokenCount' | 'usage'>): number =>
