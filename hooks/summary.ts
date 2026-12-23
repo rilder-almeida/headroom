@@ -45,7 +45,7 @@ const burstEnd = ({ now, offset }: Readings, limit: Limit, rate: number, reset: 
 type Part = { label: string; out: number | null; head: string; burst: string }
 
 const part = (readings: Readings, one: WindowReading): Part | null => {
-  const { limit, out, pace, rate } = one
+  const { limit, out, pace, burst: spike } = one
 
   if (!one.isKnown || pace === null) {
     return null
@@ -57,9 +57,9 @@ const part = (readings: Readings, one: WindowReading): Part | null => {
       ? `lasts to its reset ${when(readings, reset)}`
       : `runs out ${duration(reset - readings.now - out)} before its reset, ${when(readings, readings.now + out)}`
   const burst =
-    rate === null
+    spike === null
       ? ''
-      : ` The last ${span(one.lookback)} burned ${perHour(rate)}% per hour${burstEnd(readings, limit, rate, reset)}.`
+      : ` The last ${span(spike.lookback)} burned ${perHour(spike.rate)}% per hour${burstEnd(readings, limit, spike.rate, reset)}.`
 
   return {
     label: one.label,
@@ -69,14 +69,15 @@ const part = (readings: Readings, one: WindowReading): Part | null => {
   }
 }
 
-const context = ({ percent, level, rise, calls }: ContextReading): string => {
-  if (percent === undefined) {
+const context = ({ figure, rise }: ContextReading): string => {
+  if (figure === null) {
     return ''
   }
 
-  const growth = rise === null || rise <= 0 ? '' : `, up ${rise}% in the last ${calls} tool call${calls === 1 ? '' : 's'}`
+  const growth =
+    rise === null || rise.value <= 0 ? '' : `, up ${rise.value}% in the last ${rise.calls} tool call${rise.calls === 1 ? '' : 's'}`
 
-  return `Context is ${level} at ${percent}%${growth}.`
+  return `Context is ${figure.level} at ${figure.percent}%${growth}.`
 }
 
 /** One plain-prose diagnosis of context and each window: level, pace, run-out against the reset, and any burst. */

@@ -29,7 +29,7 @@ export type Span = { text: string; color?: Color }
 /** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
 export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
 
-/** One window's reading at the band's time: its label, reset state, pace, run-out and burst, with the burst rate and the lookback it spans in milliseconds. */
+/** One window's reading at the band's time: its label, reset state, pace, run-out and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
 export type WindowReading = {
   limit: Limit
   label: string
@@ -38,19 +38,14 @@ export type WindowReading = {
   pace: Pace | null
   out: number | null
   isBurst: boolean
-  rate: number | null
-  lookback: number
+  burst: { rate: number; lookback: number } | null
 }
 
-/** The context reading at the band's time, with the rise over the trail while its burst is on and the tool calls the trail spans. */
+/** The context reading at the band's time: its figure when there is a context percent, and the rise over the trail with the tool calls it spans while its burst is on. */
 export type ContextReading = {
-  percent: number | undefined
-  level: LevelName | 'ok'
-  range: string | null
-  stage: number
+  figure: { percent: number; level: LevelName | 'ok'; range: string; stage: number } | null
   isBurst: boolean
-  rise: number | null
-  calls: number
+  rise: { value: number; calls: number } | null
 }
 
 /** The band's time and local offset, the context reading and one reading per window, in the order the reading lists them. */
@@ -67,6 +62,8 @@ const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const reset = Date.parse(limit.resetsAt ?? '')
   const paced = paceOf(limit, now, config.tuning.warmup)
   const isBurst = band.latches[limit.kind]?.isOn === true
+  const rate = isBurst ? usageRate(band.samples[limit.kind], limit, now, config.tuning) : null
+  const lookback = lookbackOf(limit.kind, config.tuning)
 
   return {
     limit,
@@ -84,25 +81,31 @@ const windowReading = (band: BandInput, limit: Limit): WindowReading => {
           },
     out: outIn(step(band.stored[limit.kind], limit, now, config.tuning), limit, now),
     isBurst,
-    rate: isBurst ? usageRate(band.samples[limit.kind], limit, now, config.tuning) : null,
-    lookback: lookbackOf(limit.kind, config.tuning) ?? 0,
+    burst: rate === null || lookback === undefined ? null : { rate, lookback },
   }
 }
 
 const contextReading = (band: BandInput): ContextReading => {
   const percent = band.reading?.context
   const { config } = band
+
+  if (percent === undefined) {
+    return { figure: null, isBurst: false, rise: null }
+  }
+
   const hit = contextHit(percent, config.context, band.held, config.tuning)
-  const isBurst = percent !== undefined && band.latches.context?.isOn === true
+  const isBurst = band.latches.context?.isOn === true
+  const value = isBurst ? contextRise(band.trail) : null
 
   return {
-    percent,
-    level: hit?.level.name ?? 'ok',
-    range: percent === undefined ? null : rangeOf(percent, config.context),
-    stage: percent === undefined ? -1 : stageOf(hit, config.context),
+    figure: {
+      percent,
+      level: hit?.level.name ?? 'ok',
+      range: rangeOf(percent, config.context),
+      stage: stageOf(hit, config.context),
+    },
     isBurst,
-    rise: isBurst ? contextRise(band.trail) : null,
-    calls: band.trail.length - 1,
+    rise: value === null ? null : { value, calls: band.trail.length - 1 },
   }
 }
 
@@ -154,11 +157,11 @@ const windows = (readings: Readings): Column[] =>
       isBurst: one.isBurst,
     }))
 
-const context = ({ percent, level, range, stage, isBurst }: ContextReading) => ({
-  percent,
-  stage,
-  level: range === null ? level : `${level} ${range}`,
-  color: COLORS[level],
+const context = ({ figure, isBurst }: ContextReading) => ({
+  percent: figure?.percent,
+  stage: figure?.stage ?? -1,
+  level: figure === null ? 'ok' : `${figure.level} ${figure.range}`,
+  color: COLORS[figure?.level ?? 'ok'],
   isBurst,
 })
 
@@ -275,9 +278,9 @@ export const report = (band: BandInput): string => {
   const readings = readingsOf(band)
   const { context } = readings
   const lines = [
-    context.percent === undefined
+    context.figure === null
       ? 'context n/a'
-      : `${'context'.padEnd(9)}${pct(context.percent)}${context.level} ${context.range}`,
+      : `${'context'.padEnd(9)}${pct(context.figure.percent)}${context.figure.level} ${context.figure.range}`,
   ]
 
   if (readings.windows.length === 0) {

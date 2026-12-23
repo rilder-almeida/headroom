@@ -130,8 +130,8 @@ describe('summary', () => {
     const readings: Readings = {
       now: NOW,
       offset: () => 0,
-      context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false, rise: null, calls: -1 },
-      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false, rate: null, lookback: 0 }],
+      context: { figure: null, isBurst: false, rise: null },
+      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false, burst: null }],
     }
 
     expect(summary(readings)).toBe('')
