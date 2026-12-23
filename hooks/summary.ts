@@ -1,5 +1,5 @@
-import type { BandInput, ContextReading, Readings, WindowReading } from './band'
-import { contextRise, lookbackOf, span, usageRate } from './burst'
+import type { ContextReading, Readings, WindowReading } from './band'
+import { span } from './burst'
 import { duration } from './forecast'
 import type { Limit } from './levels'
 
@@ -24,8 +24,8 @@ const dated = (ms: number, now: number, offset: (ms: number) => number): { time:
 /** The local clock text of a time: `HH:MM` today, else the weekday and `HH:MM`; the offset is minutes from UTC as `Date.getTimezoneOffset` gives it. */
 export const clockAt = (ms: number, now: number, offset: (ms: number) => number): string => dated(ms, now, offset).time
 
-const when = (band: BandInput, ms: number): string => {
-  const { time, isToday } = dated(ms, band.now, band.offset)
+const when = ({ now, offset }: Readings, ms: number): string => {
+  const { time, isToday } = dated(ms, now, offset)
 
   return `${isToday ? 'at' : 'on'} ${time}`
 }
@@ -36,32 +36,30 @@ const perHour = (rate: number): string => {
   return value >= 10 ? String(Math.round(value)) : String(Math.round(value * 10) / 10)
 }
 
-const burstEnd = (band: BandInput, limit: Limit, rate: number, reset: number): string => {
-  const empty = band.now + (100 - limit.percentUsed) / rate
+const burstEnd = ({ now, offset }: Readings, limit: Limit, rate: number, reset: number): string => {
+  const empty = now + (100 - limit.percentUsed) / rate
 
-  return empty < reset ? `, enough to empty it by ${clockAt(empty, band.now, band.offset)}` : ''
+  return empty < reset ? `, enough to empty it by ${clockAt(empty, now, offset)}` : ''
 }
 
 type Part = { label: string; out: number | null; head: string; burst: string }
 
-const part = (band: BandInput, one: WindowReading): Part | null => {
-  const { limit, out, pace } = one
+const part = (readings: Readings, one: WindowReading): Part | null => {
+  const { limit, out, pace, rate } = one
 
   if (!one.isKnown || pace === null) {
     return null
   }
 
   const { reset } = pace
-
   const fate =
     out === null
-      ? `lasts to its reset ${when(band, reset)}`
-      : `runs out ${duration(reset - band.now - out)} before its reset, ${when(band, band.now + out)}`
-  const rate = one.isBurst ? usageRate(band.samples[limit.kind], limit, band.now, band.config.tuning) : null
+      ? `lasts to its reset ${when(readings, reset)}`
+      : `runs out ${duration(reset - readings.now - out)} before its reset, ${when(readings, readings.now + out)}`
   const burst =
     rate === null
       ? ''
-      : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${burstEnd(band, limit, rate, reset)}.`
+      : ` The last ${span(one.lookback)} burned ${perHour(rate)}% per hour${burstEnd(readings, limit, rate, reset)}.`
 
   return {
     label: one.label,
@@ -71,25 +69,21 @@ const part = (band: BandInput, one: WindowReading): Part | null => {
   }
 }
 
-const context = (band: BandInput, reading: ContextReading): string => {
-  const { percent } = reading
-
+const context = ({ percent, level, rise, calls }: ContextReading): string => {
   if (percent === undefined) {
     return ''
   }
 
-  const rise = reading.isBurst ? contextRise(band.trail) : null
-  const calls = band.trail.length - 1
   const growth = rise === null || rise <= 0 ? '' : `, up ${rise}% in the last ${calls} tool call${calls === 1 ? '' : 's'}`
 
-  return `Context is ${reading.level} at ${percent}%${growth}.`
+  return `Context is ${level} at ${percent}%${growth}.`
 }
 
 /** One plain-prose diagnosis of context and each window: level, pace, run-out against the reset, and any burst. */
-export const summary = (band: BandInput, readings: Readings): string => {
+export const summary = (readings: Readings): string => {
   const parts = [...readings.windows]
     .sort((a, b) => ORDER.indexOf(a.limit.kind) - ORDER.indexOf(b.limit.kind))
-    .map(one => part(band, one))
+    .map(one => part(readings, one))
     .filter((one): one is Part => one !== null)
   const early = parts.filter(one => one.out !== null)
   const tighter = early.length > 1 ? early.reduce((a, b) => ((b.out ?? 0) < (a.out ?? 0) ? b : a)) : undefined
@@ -99,5 +93,5 @@ export const summary = (band: BandInput, readings: Readings): string => {
     return `${one.head}${tail}.${one.burst}`
   })
 
-  return [context(band, readings.context), ...windows].filter(text => text !== '').join(' ')
+  return [context(readings.context), ...windows].filter(text => text !== '').join(' ')
 }

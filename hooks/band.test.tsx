@@ -382,6 +382,7 @@ describe('the implementers block in the full view', () => {
   })
 })
 
+const LOOKBACK = ladders({}).tuning.lookback
 const HOT = { kind: 'five_hour', percentUsed: 81, resetsAt: at(2.5 * HOUR) }
 const FIVE = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
 
@@ -392,7 +393,9 @@ describe('readingsOf', () => {
         name: '[Success] When: a known window mid-way ; Should: give pace, level, range and run-out',
         band: input(52, [FIVE]),
         expected: {
-          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: FIVE,
@@ -402,6 +405,8 @@ describe('readingsOf', () => {
               pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -411,7 +416,9 @@ describe('readingsOf', () => {
         name: '[Success] When: the window kind is unknown ; Should: mark it unknown with its kind as label',
         band: input(10, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }]),
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: { kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) },
@@ -421,6 +428,8 @@ describe('readingsOf', () => {
               pace: null,
               out: null,
               isBurst: false,
+              rate: null,
+              lookback: 0,
             },
           ],
         },
@@ -430,7 +439,9 @@ describe('readingsOf', () => {
         name: '[Success] When: the reset is past ; Should: mark it reset',
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) }]),
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: { kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) },
@@ -440,6 +451,8 @@ describe('readingsOf', () => {
               pace: null,
               out: null,
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -449,7 +462,9 @@ describe('readingsOf', () => {
         name: '[Success] When: the reset is this very instant ; Should: mark it reset',
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(0) }]),
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: { kind: 'five_hour', percentUsed: 30, resetsAt: at(0) },
@@ -459,6 +474,8 @@ describe('readingsOf', () => {
               pace: null,
               out: null,
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -468,7 +485,9 @@ describe('readingsOf', () => {
         name: '[Success] When: no resetsAt ; Should: give no reset and no pace',
         band: input(10, [{ kind: 'five_hour', percentUsed: 30 }]),
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: { kind: 'five_hour', percentUsed: 30 },
@@ -478,6 +497,8 @@ describe('readingsOf', () => {
               pace: null,
               out: null,
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -487,7 +508,9 @@ describe('readingsOf', () => {
         name: '[Success] When: the 5h latch is on ; Should: mark the window in burst',
         band: { ...input(52, [FIVE]), latches: BURST.latches },
         expected: {
-          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: true },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: true, rise: null, calls: -1 },
           windows: [
             {
               limit: FIVE,
@@ -497,6 +520,54 @@ describe('readingsOf', () => {
               pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: true,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
+            },
+          ],
+        },
+        outs: ['1h44'],
+      },
+      {
+        name: '[Success] When: the latches are on with samples and a trail ; Should: give the burst rate and the context rise',
+        band: { ...BURST, reading: input(52, [FIVE]).reading },
+        expected: {
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: true, rise: 11, calls: 1 },
+          windows: [
+            {
+              limit: FIVE,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              out: expect.any(Number),
+              isBurst: true,
+              rate: 21 / (20 * MIN),
+              lookback: LOOKBACK.five_hour,
+            },
+          ],
+        },
+        outs: ['1h44'],
+      },
+      {
+        name: '[Success] When: the latches are off with samples and a trail ; Should: give no burst rate and no context rise',
+        band: { ...BURST, reading: input(52, [FIVE]).reading, latches: {} },
+        expected: {
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 52, level: 'warm', range: '<65%', stage: 1, isBurst: false, rise: null, calls: 1 },
+          windows: [
+            {
+              limit: FIVE,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              out: expect.any(Number),
+              isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -506,7 +577,9 @@ describe('readingsOf', () => {
         name: '[Success] When: no stored forecast ; Should: give the run-out 35m from now',
         band: input(10, [HOT]),
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: HOT,
@@ -516,6 +589,8 @@ describe('readingsOf', () => {
               pace: { value: 62, level: 'hot', range: '<100%', reset: NOW + 2.5 * HOUR },
               out: expect.any(Number),
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -525,7 +600,9 @@ describe('readingsOf', () => {
         name: '[Success] When: a slow stored rate ; Should: last to the reset',
         band: { ...input(10, [HOT]), stored: { five_hour: { at: NOW - MIN, used: 81, resetsAt: HOT.resetsAt, rate: 1 / HOUR } } },
         expected: {
-          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          now: NOW,
+          offset: expect.any(Function),
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false, rise: null, calls: -1 },
           windows: [
             {
               limit: HOT,
@@ -535,6 +612,8 @@ describe('readingsOf', () => {
               pace: { value: 62, level: 'hot', range: '<100%', reset: NOW + 2.5 * HOUR },
               out: null,
               isBurst: false,
+              rate: null,
+              lookback: LOOKBACK.five_hour,
             },
           ],
         },
@@ -543,7 +622,7 @@ describe('readingsOf', () => {
       {
         name: '[Success] When: no context figure ; Should: give stage -1, no range and no burst even with the context latch on',
         band: { ...input(undefined, []), latches: BURST.latches },
-        expected: { context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false }, windows: [] },
+        expected: { now: NOW, offset: expect.any(Function), context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false, rise: null, calls: -1 }, windows: [] },
         outs: [],
       },
     ] satisfies { name: string; band: BandInput; expected: object; outs: (string | null)[] }[]) {

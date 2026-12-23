@@ -732,7 +732,7 @@ export const register: Register = (on, options) => {
     await read($, tick)
     const band = await bandOf($, config, await read($, reading))
     const isFull = await read($, details)
-    const footer = isFull ? summary(band, readingsOf(band)) : ''
+    const footer = isFull ? summary(readingsOf(band)) : ''
     const rows = isFull ? [[{ text: 'headroom' }], [{ text: ' ' }], ...full(band)] : [compact(band)]
     const toggle = async () => {
       const shown = await update($, details, open => !open)

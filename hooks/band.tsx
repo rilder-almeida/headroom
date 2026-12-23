@@ -3,6 +3,7 @@ import type { Color } from 'claude-code'
 import type { Forecasts, Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
 import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
+import { contextRise, lookbackOf, usageRate } from './burst'
 import { duration, outIn, step } from './forecast'
 import { summary } from './summary'
 import { contextHit, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
@@ -28,7 +29,7 @@ export type Span = { text: string; color?: Color }
 /** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
 export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
 
-/** One window's reading at the band's time: its label, reset state, pace, run-out and burst. */
+/** One window's reading at the band's time: its label, reset state, pace, run-out and burst, with the burst rate and the lookback it spans in milliseconds. */
 export type WindowReading = {
   limit: Limit
   label: string
@@ -37,25 +38,35 @@ export type WindowReading = {
   pace: Pace | null
   out: number | null
   isBurst: boolean
+  rate: number | null
+  lookback: number
 }
 
-/** The context reading at the band's time. */
+/** The context reading at the band's time, with the rise over the trail while its burst is on and the tool calls the trail spans. */
 export type ContextReading = {
   percent: number | undefined
   level: LevelName | 'ok'
   range: string | null
   stage: number
   isBurst: boolean
+  rise: number | null
+  calls: number
 }
 
-/** The context reading and one reading per window, in the order the reading lists them. */
-export type Readings = { context: ContextReading; windows: readonly WindowReading[] }
+/** The band's time and local offset, the context reading and one reading per window, in the order the reading lists them. */
+export type Readings = {
+  now: number
+  offset: (ms: number) => number
+  context: ContextReading
+  windows: readonly WindowReading[]
+}
 
 const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const { now, config } = band
   const known = windowOf(limit.kind)
   const reset = Date.parse(limit.resetsAt ?? '')
   const paced = paceOf(limit, now, config.tuning.warmup)
+  const isBurst = band.latches[limit.kind]?.isOn === true
 
   return {
     limit,
@@ -72,7 +83,9 @@ const windowReading = (band: BandInput, limit: Limit): WindowReading => {
             reset,
           },
     out: outIn(step(band.stored[limit.kind], limit, now, config.tuning), limit, now),
-    isBurst: band.latches[limit.kind]?.isOn === true,
+    isBurst,
+    rate: isBurst ? usageRate(band.samples[limit.kind], limit, now, config.tuning) : null,
+    lookback: lookbackOf(limit.kind, config.tuning) ?? 0,
   }
 }
 
@@ -80,18 +93,23 @@ const contextReading = (band: BandInput): ContextReading => {
   const percent = band.reading?.context
   const { config } = band
   const hit = contextHit(percent, config.context, band.held, config.tuning)
+  const isBurst = percent !== undefined && band.latches.context?.isOn === true
 
   return {
     percent,
     level: hit?.level.name ?? 'ok',
     range: percent === undefined ? null : rangeOf(percent, config.context),
     stage: percent === undefined ? -1 : stageOf(hit, config.context),
-    isBurst: percent !== undefined && band.latches.context?.isOn === true,
+    isBurst,
+    rise: isBurst ? contextRise(band.trail) : null,
+    calls: band.trail.length - 1,
   }
 }
 
 /** Every reading the surfaces draw from, built once from the band's input. */
 export const readingsOf = (band: BandInput): Readings => ({
+  now: band.now,
+  offset: band.offset,
   context: contextReading(band),
   windows: (band.reading?.rateLimits ?? []).map(limit => windowReading(band, limit)),
 })
@@ -266,7 +284,7 @@ export const report = (band: BandInput): string => {
     lines.push('no rate-limit windows (no subscription)')
   }
 
-  const footer = summary(band, readings)
+  const footer = summary(readings)
 
   return [...lines, ...readings.windows.map(windowLine), ...(footer === '' ? [] : ['', footer])].join('\n')
 }

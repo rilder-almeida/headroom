@@ -81,12 +81,17 @@ describe('summary', () => {
         expected: 'Context is ok at 10%.',
       },
       {
+        name: '[Success] When: a window spends at an even pace ; Should: print the pace without a sign',
+        input: band(10, [{ kind: 'five_hour', percentUsed: 50, resetsAt: at(2.5 * HOUR) }]),
+        expected: 'Context is ok at 10%. The 5h window is ok at 0% pace and lasts to its reset at 14:30.',
+      },
+      {
         name: '[Success] When: a window kind is unknown ; Should: leave it out',
         input: band(10, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }]),
         expected: 'Context is ok at 10%.',
       },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
-      expect(summary(row.input, readingsOf(row.input)), row.name).toBe(row.expected)
+      expect(summary(readingsOf(row.input)), row.name).toBe(row.expected)
     }
   })
 
@@ -108,14 +113,14 @@ describe('summary', () => {
         expected: 'Context is warm at 45%.',
       },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
-      expect(summary(row.input, readingsOf(row.input)), row.name).toBe(row.expected)
+      expect(summary(readingsOf(row.input)), row.name).toBe(row.expected)
     }
   })
 
   test('[Success] When: a spike has its latch out ; Should: not report the burst', () => {
     const spike = band(52, [TIGHT_5H], [41, 52], SPIKE)
 
-    expect(summary(spike, readingsOf(spike))).toBe(
+    expect(summary(readingsOf(spike))).toBe(
       'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44.',
     )
   })
@@ -123,23 +128,25 @@ describe('summary', () => {
   test('[Success] When: a window kind is unknown but carries a pace ; Should: leave it out', () => {
     const limit = { kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }
     const readings: Readings = {
-      context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false },
-      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false }],
+      now: NOW,
+      offset: () => 0,
+      context: { percent: undefined, level: 'ok', range: null, stage: -1, isBurst: false, rise: null, calls: -1 },
+      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false, rate: null, lookback: 0 }],
     }
 
-    expect(summary(band(undefined, [limit]), readings)).toBe('')
+    expect(summary(readings)).toBe('')
   })
 
   test('[Success] When: there is no reading yet ; Should: give an empty summary', () => {
     const none = { ...band(10, []), reading: null }
 
-    expect(summary(none, readingsOf(none))).toBe('')
+    expect(summary(readingsOf(none))).toBe('')
   })
 
   test('[Success] When: a context burst spans several calls ; Should: count them', () => {
     const several = band(45, [], [30, 33, 36, 39, 42, 45], {}, { context: LIT })
 
-    expect(summary(several, readingsOf(several))).toBe('Context is warm at 45%, up 15% in the last 5 tool calls.')
+    expect(summary(readingsOf(several))).toBe('Context is warm at 45%, up 15% in the last 5 tool calls.')
   })
 })
 
