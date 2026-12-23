@@ -101,7 +101,7 @@ test('tuning values override defaults in their units', () => {
   })
 })
 
-test('out-of-range tuning refuses', () => {
+test('[Fail] When: a tuning value is out of range ; Should: refuse and name the field', () => {
   for (const { name, options, message } of [
     { name: '[Fail] When: burst_factor is 0.5 ; Should: refuse and name the field', options: { burst_factor: 0.5 }, message: /burst_factor \(0\.5\) must be at least 1/ },
     { name: '[Fail] When: burst_context_calls is 2.5 ; Should: refuse and name the field', options: { burst_context_calls: 2.5 }, message: /burst_context_calls \(2\.5\) must be a whole number at least 1/ },

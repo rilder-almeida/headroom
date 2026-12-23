@@ -707,7 +707,7 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
   return { toasts, prompts, clock, measure, restart }
 }
 
-test('the timer arms past wake_at and fires at reset', async ($, on) => {
+test('[Success] When: the 5h window passes wake_at ; Should: arm the timer and wake at the reset', async ($, on) => {
   const { prompts, toasts, clock, measure } = await timer($, on)
 
   await measure(80, resetIn(HOUR))
@@ -750,7 +750,7 @@ test('below wake_at never arms', async ($, on) => {
 const ARMED = resetIn(HOUR / 2)
 const HOT = [{ kind: 'five_hour', percentUsed: 80, resetsAt: ARMED }]
 
-test('a reload re-arms', async ($, on) => {
+test('[Success] When: a reload finds the timer armed ; Should: re-arm and wake once', async ($, on) => {
   const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
 
   await clock.advance(HOUR / 2 + 60_000)
@@ -1075,7 +1075,7 @@ test('a failed wake is logged', async ($, on) => {
   expect(logs.some(text => text.includes('wake failed'))).toBe(true)
 })
 
-test('a reload under a raised wake_at drops the timer', { options: { wake_at: 90 } }, async ($, on) => {
+test('[Success] When: a reload comes under a raised wake_at ; Should: drop the timer', { options: { wake_at: 90 } }, async ($, on) => {
   const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
 
   await clock.advance(HOUR)
