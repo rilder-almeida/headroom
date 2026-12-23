@@ -15,6 +15,7 @@ const DEFAULTS = {
   ],
   wakeAt: 75,
   symbol: '\u{F0238}',
+  agentsNote: true,
   tuning: {
     burstFactor: 3,
     releaseFactor: 2,
@@ -32,6 +33,10 @@ const DEFAULTS = {
 
 test('defaults give the spec ladders', () => {
   expect(ladders({})).toEqual(DEFAULTS)
+})
+
+test('[Success] When: agents_note is false ; Should: turn the note off', () => {
+  expect(ladders({ agents_note: false }).agentsNote).toBe(false)
 })
 
 test('stored values override defaults', () => {

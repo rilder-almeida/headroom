@@ -1,14 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionUsage } from 'claude-code'
+import type { AgentStatus, EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { Active, Forecasts, Grant, Held, Hit, Latches, Reading, Samples } from '../types'
+import type { Active, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
+import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full } from './band'
 import type { BandInput, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
 import { isForecast, runOut, step } from './forecast'
-import { summary } from './summary'
+import { clockAt, summary } from './summary'
 import {
   atLeast,
   contextHit,
@@ -39,6 +40,8 @@ const trail = atom({ plugin: 'headroom', key: 'trail' } as const, [] as number[]
 const latches = atom({ plugin: 'headroom', key: 'latches' } as const, {} as Latches)
 const calls = atom({ plugin: 'headroom', key: 'calls' } as const, 0)
 const held = atom({ plugin: 'headroom', key: 'held' } as const, {} as Held)
+const implementers = atom({ plugin: 'headroom', key: 'implementers' } as const, {} as Implementers)
+const tick = atom({ plugin: 'headroom', key: 'tick' } as const, 0)
 
 const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 
@@ -124,6 +127,7 @@ const bandOf = async ($: EngineInterface, config: Ladders, last: Reading | null)
   trail: await read($, trail),
   latches: await read($, latches),
   held: await read($, held),
+  implementers: await read($, implementers),
   config,
   now: await $.clock.now(),
   offset,
@@ -379,6 +383,121 @@ const measure = async (
   }
 }
 
+const begin = async ($: EngineInterface, id: string) => {
+  if ((await read($, implementers))[id] !== undefined) {
+    return
+  }
+
+  const info = (await $.agent.list()).find(one => one.id === id)
+
+  if (info === undefined) {
+    return
+  }
+
+  const seed = refresh({ id, label: '', began: contextOf(info), context: 0, lastAt: null, ttlMs: 0, reportedAt: 0, calledAt: 0 }, info, 0)
+
+  await update($, implementers, all => ({ [id]: seed, ...all }))
+}
+
+const DONE: readonly AgentStatus[] = ['idle', 'completed', 'failed', 'killed']
+
+const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
+  const listed = await $.agent.list()
+  const now = await $.clock.now()
+  const info = listed.find(one => one.id === id)
+  const all = await update($, implementers, prev => {
+    const mine = prev[id]
+
+    if (mine === undefined) {
+      return prev
+    }
+
+    return { ...prev, [id]: info === undefined ? { ...mine, reportedAt: now } : refresh(mine, info, now) }
+  })
+  const idle: Implementers = Object.fromEntries(
+    Object.entries(idleOf(all)).filter(([key]) => {
+      const status = listed.find(other => other.id === key)?.status
+
+      return key === id || status === undefined || DONE.includes(status)
+    }),
+  )
+
+  return notesOf(idle, now, ms => clockAt(ms, now, offset))
+}
+
+const MINUTE = 60_000
+
+let ticking: { cancel: () => void } | null = null
+let tracks = 0
+
+const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | null> => {
+  const newest = config.agentsNote ? newestIdle(await read($, implementers)) : undefined
+  const deadline = newest === undefined ? null : deadlineOf(newest)
+  const now = await $.clock.now()
+
+  return deadline === null || !isWarm(deadline, now) ? null : deadline - now
+}
+
+const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
+  tracks += 1
+  const mine = tracks
+  const left = await leftOf($, config).catch((error: unknown) => {
+    if (mine === tracks) {
+      ticking?.cancel()
+      ticking = null
+    }
+
+    throw error
+  })
+
+  if (mine !== tracks) {
+    return
+  }
+
+  ticking?.cancel()
+  ticking =
+    left === null
+      ? null
+      : $.clock.after(left < MINUTE ? left : (left % MINUTE) + 1, () => {
+          update($, tick, n => n + 1)
+            .then(() => (mine === tracks ? track($, config) : undefined))
+            .catch((error: unknown) => {
+              $.ui.log(`headroom: the band could not be redrawn: ${String(error)}`, { to: 'debug' })
+            })
+        })
+}
+
+const stamp = async ($: EngineInterface, config: Ladders, id: string) => {
+  if ((await read($, implementers))[id] === undefined) {
+    return
+  }
+
+  const now = await $.clock.now()
+
+  await update($, implementers, prev => {
+    const mine = prev[id]
+
+    return mine === undefined ? prev : { ...prev, [id]: { ...mine, calledAt: now } }
+  })
+  await track($, config)
+}
+
+const REF = / \[[^\]]*\]$/
+
+const resumed = async ($: EngineInterface, config: Ladders, to: unknown) => {
+  if (typeof to !== 'string') {
+    return
+  }
+
+  const all = await read($, implementers)
+  const key = to.replace(REF, '')
+  const ids = all[key] !== undefined ? [key] : (await $.agent.list()).filter(one => one.name === key).map(one => one.id)
+
+  for (const id of ids) {
+    await stamp($, config, id)
+  }
+}
+
 const take = async ($: EngineInterface): Promise<string | null> => {
   let taken: string | null = null
 
@@ -461,10 +580,18 @@ export const register: Register = (on, options) => {
       description: 'Show context, rate-limit windows, pace and run-out time',
     })
 
+    await track($, config).catch((error: unknown) => {
+      $.ui.log(`headroom: the band redraw could not be armed: ${String(error)}`, { to: 'debug' })
+    })
+
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
+    tracks += 1
+    ticking?.cancel()
+    ticking = null
+
     if (e.reason === 'clear') {
       timer?.cancel()
       timer = null
@@ -554,6 +681,55 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  on('tool.call', { agentId: /./ }, async ($, e, next) => {
+    const id = e.agentId
+
+    if (id !== undefined) {
+      if (EDITS.includes(e.tool)) {
+        await begin($, id).catch((error: unknown) => {
+          $.ui.log(`headroom: the implementer could not be recorded: ${String(error)}`, { to: 'debug' })
+        })
+      }
+
+      await stamp($, config, id).catch((error: unknown) => {
+        $.ui.log(`headroom: the tool call could not be stamped: ${String(error)}`, { to: 'debug' })
+      })
+    }
+
+    return next(e)
+  })
+
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId === undefined && e.tool === 'SendMessage' && result.deny === undefined && result.isError !== true) {
+      await resumed($, config, e.to).catch((error: unknown) => {
+        $.ui.log(`headroom: the resumed agent could not be stamped: ${String(error)}`, { to: 'debug' })
+      })
+    }
+
+    return result
+  })
+
+  on('agent.report', async ($, e, next) => {
+    const result = await next(e)
+    const notes = await notesFor($, e.agentId).catch((error: unknown) => {
+      $.ui.log(`headroom: the resume note could not be made: ${String(error)}`, { to: 'debug' })
+
+      return ''
+    })
+
+    await track($, config).catch((error: unknown) => {
+      $.ui.log(`headroom: the band redraw could not be armed: ${String(error)}`, { to: 'debug' })
+    })
+
+    if (result.consumed !== undefined || e.parentAgentId !== undefined || !config.agentsNote || notes === '') {
+      return result
+    }
+
+    return { ...result, text: `${result.text}\n\n${notes}` }
+  })
+
   on('prompt.submit', async ($, e, next) => {
     const text = await take($)
 
@@ -592,6 +768,7 @@ export const register: Register = (on, options) => {
 
       return undefined
     })
+    await read($, tick)
     const band = await bandOf($, config, await read($, reading))
     const isFull = await read($, details)
     const footer = isFull ? summary(band) : ''

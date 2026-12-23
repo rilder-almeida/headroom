@@ -12,19 +12,21 @@ const ORDER = ['five_hour', 'seven_day']
 
 const two = (value: number): string => String(value).padStart(2, '0')
 
-const local = (band: BandInput, ms: number): Date => new Date(ms - band.offset(ms) * 60_000)
-
-const clock = (band: BandInput, ms: number): { time: string; isToday: boolean } => {
-  const date = local(band, ms)
-  const today = local(band, band.now)
+const dated = (ms: number, now: number, offset: (ms: number) => number): { time: string; isToday: boolean } => {
+  const local = (at: number): Date => new Date(at - offset(at) * 60_000)
+  const date = local(ms)
+  const today = local(now)
   const time = `${two(date.getUTCHours())}:${two(date.getUTCMinutes())}`
   const isToday = date.toISOString().slice(0, 10) === today.toISOString().slice(0, 10)
 
   return { time: isToday ? time : `${WEEKDAYS[date.getUTCDay()]} at ${time}`, isToday }
 }
 
+/** The local clock text of a time: `HH:MM` today, else the weekday and `HH:MM`; the offset is minutes from UTC as `Date.getTimezoneOffset` gives it. */
+export const clockAt = (ms: number, now: number, offset: (ms: number) => number): string => dated(ms, now, offset).time
+
 const when = (band: BandInput, ms: number): string => {
-  const { time, isToday } = clock(band, ms)
+  const { time, isToday } = dated(ms, band.now, band.offset)
 
   return `${isToday ? 'at' : 'on'} ${time}`
 }
@@ -57,7 +59,7 @@ const part = (band: BandInput, limit: Limit): Part | null => {
   const burst =
     rate === null
       ? ''
-      : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${empty < reset ? `, enough to empty it by ${clock(band, empty).time}` : ''}.`
+      : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${empty < reset ? `, enough to empty it by ${clockAt(empty, band.now, band.offset)}` : ''}.`
 
   return {
     label: window.label,

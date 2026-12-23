@@ -1,12 +1,13 @@
 import type { Color } from 'claude-code'
 
-import type { Forecasts, Held, Latches, LevelName, Reading, Samples } from '../types'
+import type { Forecasts, Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
+import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
 import { runOut } from './forecast'
 import { contextHit, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
 import type { Limit } from './levels'
 
-/** What the band draws from: the last reading, the stored forecasts, burst history and latches, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
+/** What the band draws from: the last reading, the stored forecasts, burst history and latches, the recorded implementers, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
 export type BandInput = {
   reading: Reading | null
   stored: Forecasts
@@ -14,6 +15,7 @@ export type BandInput = {
   trail: readonly number[]
   latches: Latches
   held: Held
+  implementers: Implementers
   config: Ladders
   now: number
   offset: (ms: number) => number
@@ -85,7 +87,22 @@ const context = (band: BandInput) => {
 
 const marked = (text: string, isBurst: boolean, symbol: string): string => (isBurst ? `${text} ${symbol}` : text)
 
-/** The always-visible row: context stage dots, pace per window and its run-out time when it runs out before the reset, then the burst symbol while any burst is on. */
+const resume = (band: BandInput): Span | null => {
+  const newest = band.config.agentsNote ? newestIdle(band.implementers) : undefined
+  const bound = newest === undefined ? null : boundOf(deadlineOf(newest), band.now)
+
+  return newest === undefined || bound === null
+    ? null
+    : { text: `   ⟲ ${bound}`, color: newest.context <= newest.began ? COLORS.ok : COLORS.warm }
+}
+
+const agents = (band: BandInput): Span[][] => {
+  const idle = idleOf(band.implementers)
+
+  return band.config.agentsNote && Object.keys(idle).length > 0 ? [[{ text: ' ' }], ...agentRows(idle, band.now)] : []
+}
+
+/** The always-visible row: context stage dots, pace per window and its run-out time when it runs out before the reset, the time left on the newest idle implementer's warm cache, then the burst symbol while any burst is on. */
 export const compact = (band: BandInput): Span[] => {
   const ctx = context(band)
   const dots = [0, 1, 2, 3].map(i => (i <= ctx.stage ? '●' : '○')).join('')
@@ -107,6 +124,12 @@ export const compact = (band: BandInput): Span[] => {
     }
   })
 
+  const segment = resume(band)
+
+  if (segment !== null) {
+    spans.push(segment)
+  }
+
   if (ctx.isBurst || columns.some(column => column.isBurst)) {
     spans.push({ text: `   ${band.config.symbol}`, color: 'error' })
   }
@@ -114,7 +137,7 @@ export const compact = (band: BandInput): Span[] => {
   return spans
 }
 
-/** The toggled view: the context block, then one column per window, row labels on the left. */
+/** The toggled view: the context block, then one column per window, row labels on the left, then the idle implementers after a blank row. */
 export const full = (band: BandInput): Span[][] => {
   const ctx = context(band)
   const columns = windows(band)
@@ -125,7 +148,7 @@ export const full = (band: BandInput): Span[][] => {
   ]
 
   if (columns.length === 0) {
-    return block
+    return [...block, ...agents(band)]
   }
 
   const cells = (pick: (column: Column) => Span): Span[] =>
@@ -142,8 +165,11 @@ export const full = (band: BandInput): Span[][] => {
     [subtle('out'.padEnd(LABEL)), ...cells(column => ({ text: column.out }))],
   ]
 
-  return grid.map((row, i) => {
-    const head = block[i] ?? []
-    return [...head, subtle(`${pad('', LEFT - width(plain(head)))}│ `), ...row]
-  })
+  return [
+    ...grid.map((row, i) => {
+      const head = block[i] ?? []
+      return [...head, subtle(`${pad('', LEFT - width(plain(head)))}│ `), ...row]
+    }),
+    ...agents(band),
+  ]
 }

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { BandInput } from './band'
 import { ladders } from './config'
-import { summary } from './summary'
+import { clockAt, summary } from './summary'
 import type { Latches, Reading, Samples } from '../types'
 
 const MIN = 60_000
@@ -16,7 +16,7 @@ const band = (
   trail: number[] = [],
   samples: Samples = {},
   latches: Latches = {},
-): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, config: ladders({}), now: NOW, offset: () => 0 })
+): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, implementers: {}, config: ladders({}), now: NOW, offset: () => 0 })
 
 const LIT = { isOn: true, belowSince: null, told: null }
 
@@ -88,4 +88,16 @@ describe('summary', () => {
       'Context is warm at 45%, up 15% in the last 5 tool calls.',
     )
   })
+})
+
+describe('clockAt', () => {
+  for (const [name, ms, offset, expected] of [
+    ['[Success] When: a time today ; Should: give HH:MM', NOW + 95 * MIN, 0, '13:35'],
+    ['[Success] When: a time on another day ; Should: give the weekday and HH:MM', NOW + 26 * HOUR, 0, 'Thursday at 14:00'],
+    ['[Success] When: an offset west of UTC ; Should: give the local time', NOW, 180, '09:00'],
+  ] as const) {
+    test(name, () => {
+      expect(clockAt(ms, NOW, () => offset)).toBe(expected)
+    })
+  }
 })
