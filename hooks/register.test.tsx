@@ -2421,3 +2421,40 @@ describe('the resume segment over time', () => {
     })
   }
 })
+
+test('[Success] When: the command reports an odd window ; Should: print its current line', async ($, on) => {
+  const shown: { limit: SessionRateLimit | undefined } = { limit: undefined }
+
+  mock.clock(on, { now: NOW })
+  on('session.usage', () => ({
+    value: { startedAt: NOW, context: { window: 1_000_000, percent: 10 }, rateLimits: shown.limit ? [shown.limit] : [] },
+  }))
+  await start(on, $)
+
+  for (const row of [
+    {
+      name: '[Success] When: the window kind is unknown ; Should: label the line by its kind',
+      limit: { kind: 'spend_limit', percentUsed: 30, resetsAt: resetIn(HOUR) },
+      line: 'spend_limit30%  pace n/a                    out ·',
+    },
+    {
+      name: '[Success] When: the window has no resetsAt ; Should: print pace n/a and out ·',
+      limit: { kind: 'five_hour', percentUsed: 30 },
+      line: '5h       30%  pace n/a                    out ·',
+    },
+  ] satisfies { name: string; limit: SessionRateLimit; line: string }[]) {
+    shown.limit = row.limit
+    const { text } = await run($)
+
+    expect(text?.split('\n'), row.name).toContain(row.line)
+  }
+})
+
+test('[Success] When: a pace hit asks before a tool call ; Should: give the reason with its run-out', { options: { pace_hot_action: 'ask' } }, async ($, on) => {
+  const { asked, measure, call } = await gate($, on, ['Continue'])
+
+  await measure(10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }])
+  await call('a')
+
+  expect(asked[0]).toContain('headroom: 5h pace hot +62%, out in 35m:')
+})
