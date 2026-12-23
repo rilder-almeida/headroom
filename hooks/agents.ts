@@ -73,7 +73,7 @@ const newestFirst = (all: Implementers): Implementer[] =>
 /** The resume lines of the given idle implementers: the most recently reported always, each older one only while its cache is warm, newest first, at most three; empty with none. */
 export const notesOf = (all: Implementers, now: number, at: (ms: number) => string): string =>
   newestFirst(all)
-    .filter((one, i) => i === 0 || boundOf(deadlineOf(one), now) !== null)
+    .filter((one, i) => i === 0 || warmUntil(deadlineOf(one), now) !== null)
     .slice(0, SHOWN)
     .map(one => noteOf(one, now, at))
     .join('\n')
