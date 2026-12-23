@@ -8,7 +8,7 @@ import { compact, full } from './band'
 import type { BandInput, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
-import { isForecast, runOut, step } from './forecast'
+import { isForecast, isSameReset, runOut, step } from './forecast'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -180,11 +180,22 @@ const loadForecasts = async ($: EngineInterface): Promise<Forecasts> => {
 
 let timer: { cancel: () => void } | null = null
 
+const isSameAs = (armed: string | null, resetsAt: string | undefined, config: Ladders): boolean =>
+  armed !== null && resetsAt !== undefined && isSameReset(Date.parse(armed), Date.parse(resetsAt), config.tuning)
+
 const wake = async ($: EngineInterface, config: Ladders) => {
   timer = null
-  await update($, armedFor, () => null)
-
+  const armed = await read($, armedFor)
   const usage = await $.session.usage()
+  const hot = usage.rateLimits.find(limit => limit.kind === 'five_hour')
+
+  if (hot?.resetsAt !== undefined && isSameAs(armed, hot.resetsAt, config) && Date.parse(hot.resetsAt) > (await $.clock.now())) {
+    await arm($, config, hot.resetsAt)
+
+    return
+  }
+
+  await update($, armedFor, () => null)
   const fresh = report(usage, await bandOf($, config, readingOf(usage)))
 
   await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
@@ -274,7 +285,7 @@ const measureNow = async (
     hot?.resetsAt !== undefined &&
     hotReset > now &&
     hot.percentUsed >= config.wakeAt &&
-    (await read($, armedFor)) !== hot.resetsAt
+    !isSameAs(await read($, armedFor), hot.resetsAt, config)
   ) {
     await arm($, config, hot.resetsAt)
   }
@@ -580,7 +591,7 @@ export const register: Register = (on, options) => {
     if (armed !== null) {
       const now = await $.clock.now()
       const hot = (await $.session.usage()).rateLimits.find(
-        limit => limit.kind === 'five_hour' && limit.resetsAt === armed,
+        limit => limit.kind === 'five_hour' && isSameAs(armed, limit.resetsAt, config),
       )
       const isStillDue =
         config.wakeAt > 0 &&
