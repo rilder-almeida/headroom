@@ -1400,7 +1400,7 @@ describe('the resume note', () => {
 
 type TickStep =
   | { endAfter: { event: 'state.get' | 'state.set'; key: string; times: number } }
-  | { restartAt: { key: string; times: number } }
+  | { failAt: { key: string; times: number; before: { restart: true } | { report: string } } }
   | { list: AgentInfo[] }
   | { edit: string }
   | { call: string }
@@ -1535,7 +1535,7 @@ describe('the resume segment over time', () => {
         { list: [agent(A, 'impl-a', LEFT_3M12)] },
         { edit: A },
         { report: A },
-        { restartAt: { key: 'implementers', times: 2 } },
+        { failAt: { key: 'implementers', times: 2, before: { restart: true } } },
         { report: A },
         { advance: 0 },
         { count: true },
@@ -1545,6 +1545,23 @@ describe('the resume segment over time', () => {
       segments: ['⟲ <3m'],
       draws: 1,
       fail: { logs: ['headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down'] },
+    },
+    {
+      name: '[Fail] When: the redraw read fails after a report armed a new timer ; Should: log it and keep the new timer',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { failAt: { key: 'implementers', times: 2, before: { report: A } } },
+        { advance: 12_001 },
+        { count: true },
+        { advance: 60_000 },
+        { look: true },
+      ],
+      segments: ['⟲ <2m'],
+      draws: 1,
+      fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.get: implementers down'] },
     },
     {
       name: '[Fail] When: the stamp write fails ; Should: log it, run the call and keep the segment',
@@ -1644,16 +1661,23 @@ describe('the resume segment over time', () => {
 
         return result
       })
-      const restarting: { at: { key: string; times: number } | null } = { at: null }
+      const failing: { at: { key: string; times: number; before: { restart: true } | { report: string } } | null } = { at: null }
 
       on('state.get', async (_, e, next) => {
-        if (restarting.at !== null && restarting.at.key === e.key) {
-          restarting.at = { ...restarting.at, times: restarting.at.times - 1 }
+        if (failing.at !== null && failing.at.key === e.key) {
+          failing.at = { ...failing.at, times: failing.at.times - 1 }
 
-          if (restarting.at.times === 0) {
-            restarting.at = null
-            await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } })
-            await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+          if (failing.at.times === 0) {
+            const { before } = failing.at
+
+            failing.at = null
+
+            if ('restart' in before) {
+              await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } })
+              await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+            } else {
+              await $.agent.report(toMain(before.report))
+            }
 
             return { deny: `${e.key} down` }
           }
@@ -1683,8 +1707,8 @@ describe('the resume segment over time', () => {
       await start(on, $)
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
       for (const [i, step] of row.steps.entries()) {
-        if ('restartAt' in step) {
-          restarting.at = step.restartAt
+        if ('failAt' in step) {
+          failing.at = step.failAt
         } else if ('endAfter' in step) {
           ending.at = step.endAfter
         } else if ('list' in step) {

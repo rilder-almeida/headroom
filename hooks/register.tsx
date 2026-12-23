@@ -424,7 +424,7 @@ const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
 const MINUTE = 60_000
 
 let ticking: { cancel: () => void } | null = null
-let generation = 0
+let tracks = 0
 
 const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | null> => {
   const newest = config.agentsNote ? newestIdle(await read($, implementers)) : undefined
@@ -434,9 +434,11 @@ const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | nul
   return deadline === null || boundOf(deadline, now) === null ? null : deadline - now
 }
 
-const track = async ($: EngineInterface, config: Ladders, mine = generation): Promise<void> => {
+const track = async ($: EngineInterface, config: Ladders): Promise<void> => {
+  tracks += 1
+  const mine = tracks
   const left = await leftOf($, config).catch((error: unknown) => {
-    if (mine === generation) {
+    if (mine === tracks) {
       ticking?.cancel()
       ticking = null
     }
@@ -444,7 +446,7 @@ const track = async ($: EngineInterface, config: Ladders, mine = generation): Pr
     throw error
   })
 
-  if (mine !== generation) {
+  if (mine !== tracks) {
     return
   }
 
@@ -454,7 +456,7 @@ const track = async ($: EngineInterface, config: Ladders, mine = generation): Pr
       ? null
       : $.clock.after(left < MINUTE ? left : (left % MINUTE) + 1, () => {
           update($, tick, n => n + 1)
-            .then(() => track($, config, mine))
+            .then(() => (mine === tracks ? track($, config) : undefined))
             .catch((error: unknown) => {
               $.ui.log(`headroom: the band could not be redrawn: ${String(error)}`, { to: 'debug' })
             })
@@ -562,7 +564,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
-    generation += 1
+    tracks += 1
     ticking?.cancel()
     ticking = null
 
