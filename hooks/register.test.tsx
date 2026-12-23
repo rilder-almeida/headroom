@@ -1086,6 +1086,46 @@ test('a new session tells its own context burst', async ($, on) => {
   expect(ran.additionalContext).toEqual(['headroom: context burst, up 11% in the last 1 tool call'])
 })
 
+test('[Success] When: one reading at 10% and then three parallel tool results at 30% ; Should: tell one context burst line with the right tool-call count', async ($, on) => {
+  const fill = { now: 10 }
+
+  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] } }))
+  await harness($, on)
+  await toolResult($, 't1')
+  fill.now = 30
+
+  const ran = await Promise.all([toolResult($, 't2'), toolResult($, 't3'), toolResult($, 't4')])
+
+  expect(ran.flatMap(one => one.additionalContext ?? [])).toEqual(['headroom: context burst, up 20% in the last 1 tool call'])
+})
+
+test('[Success] When: one reading throws while two more wait ; Should: run the next readings and pass the error to the caller', async ($, on) => {
+  const gets = { held: 0 }
+  const logs: string[] = []
+
+  on('state.get', (_, e, next) => {
+    if (e.key !== 'held') {
+      return next(e)
+    }
+
+    gets.held += 1
+
+    return gets.held === 1 ? { deny: 'disk busy' } : next(e)
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  usage(on, 50, [])
+  await harness($, on)
+
+  const ran = await Promise.all([toolResult($, 't1'), toolResult($, 't2'), toolResult($, 't3')])
+
+  expect(logs.filter(text => text.includes('disk busy'))).toHaveLength(1)
+  expect(ran.flatMap(one => one.additionalContext ?? [])).toEqual([WARM_50])
+})
+
 for (const [name, held, expected] of [
   ['a stored margin holds the 7d level after a restart', { seven_day: 'warm' }, 'warm'],
   ['without a stored margin the 7d level drops', {}, 'ok'],

@@ -240,11 +240,11 @@ const isGating = ($: EngineInterface, state: Live | null): boolean => {
 const answerOf = (answer: string): Grant | null =>
   answer === 'Continue' ? 'granted' : answer === 'Block' ? 'blocked' : null
 
-const measure = async (
+const measureNow = async (
   $: EngineInterface,
   config: Ladders,
   e: Pick<SessionUsage, 'context' | 'rateLimits'>,
-  isToolCall = false,
+  isToolCall: boolean,
 ) => {
   const now = await $.clock.now()
   const previous = await read($, held)
@@ -386,6 +386,21 @@ const measure = async (
         $.ui.log(`headroom: the burst state could not be stored: ${String(error)}`, { to: 'debug' })
       })
   }
+}
+
+let queue: Promise<unknown> = Promise.resolve()
+
+const measure = (
+  $: EngineInterface,
+  config: Ladders,
+  e: Pick<SessionUsage, 'context' | 'rateLimits'>,
+  isToolCall = false,
+) => {
+  const run = queue.then(() => measureNow($, config, e, isToolCall))
+
+  queue = run.catch(() => undefined)
+
+  return run
 }
 
 const begin = async ($: EngineInterface, id: string) => {
