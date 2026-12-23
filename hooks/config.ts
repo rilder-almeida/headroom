@@ -37,6 +37,18 @@ const number = (value: unknown, fallback: number): number =>
 const action = (value: unknown, fallback: Action): Action =>
   ACTIONS.find(one => one === value) ?? fallback
 
+const RANGES = { context: [1, 100], pace: [1, Infinity] } as const
+
+const inRange = (key: string, value: number, low: number, high: number): void => {
+  if (value < low) {
+    throw new Error(`headroom: ${key} (${value}) must be at least ${low}`)
+  }
+
+  if (value > high) {
+    throw new Error(`headroom: ${key} (${value}) must be at most ${high}`)
+  }
+}
+
 const ladder = (
   name: 'context' | 'pace',
   options: Record<string, unknown>,
@@ -48,6 +60,10 @@ const ladder = (
   }))
 
   levels.forEach((level, i) => {
+    const [low, high] = RANGES[name]
+
+    inRange(`${name}_${level.name}_at`, level.at, low, high)
+
     const before = levels[i - 1]
 
     if (before !== undefined && level.at <= before.at) {
@@ -64,11 +80,11 @@ const SECOND = 1_000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 
-type Knob = { key: string; fallback: number; unit: number; min: number; isWhole?: boolean }
+type Knob = { key: string; fallback: number; unit: number; isWhole?: boolean } & ({ min: number } | { above: number })
 
 const KNOBS = {
   burstFactor: { key: 'burst_factor', fallback: 3, unit: 1, min: 1 },
-  releaseFactor: { key: 'burst_release_factor', fallback: 2, unit: 1, min: 0 },
+  releaseFactor: { key: 'burst_release_factor', fallback: 2, unit: 1, above: 0 },
   lookback5h: { key: 'burst_5h_minutes', fallback: 20, unit: MINUTE, min: 1 },
   lookback7d: { key: 'burst_7d_hours', fallback: 3, unit: HOUR, min: 1 },
   contextCalls: { key: 'burst_context_calls', fallback: 5, unit: 1, min: 1, isWhole: true },
@@ -87,7 +103,11 @@ const KNOBS = {
 const knob = (options: Record<string, unknown>, spec: Knob): number => {
   const value = number(options[spec.key], spec.fallback)
 
-  if (value < spec.min || (spec.isWhole === true && !Number.isInteger(value))) {
+  if ('above' in spec && value <= spec.above) {
+    throw new Error(`headroom: ${spec.key} (${value}) must be above ${spec.above}`)
+  }
+
+  if ('min' in spec && (value < spec.min || (spec.isWhole === true && !Number.isInteger(value)))) {
     throw new Error(`headroom: ${spec.key} (${value}) must be ${spec.isWhole === true ? 'a whole number ' : ''}at least ${spec.min}`)
   }
 
@@ -130,11 +150,17 @@ const tuning = (options: Record<string, unknown>): Tuning => {
 }
 
 /** Builds the configuration from the mod's userConfig values, defaults filled in. */
-export const ladders = (options: Record<string, unknown>): Ladders => ({
-  context: ladder('context', options),
-  pace: ladder('pace', options),
-  wakeAt: number(options.wake_at, DEFAULT_WAKE_AT),
-  tuning: tuning(options),
-  symbol: typeof options.burst_symbol === 'string' && options.burst_symbol.trim() !== '' ? options.burst_symbol.trim() : DEFAULT_SYMBOL,
-  agentsNote: options.agents_note !== false,
-})
+export const ladders = (options: Record<string, unknown>): Ladders => {
+  const wakeAt = number(options.wake_at, DEFAULT_WAKE_AT)
+
+  inRange('wake_at', wakeAt, 0, 100)
+
+  return {
+    context: ladder('context', options),
+    pace: ladder('pace', options),
+    wakeAt,
+    tuning: tuning(options),
+    symbol: typeof options.burst_symbol === 'string' && options.burst_symbol.trim() !== '' ? options.burst_symbol.trim() : DEFAULT_SYMBOL,
+    agentsNote: options.agents_note !== false,
+  }
+}

@@ -113,3 +113,31 @@ test('out-of-range tuning refuses', () => {
     expect(() => ladders(options)).toThrow(message)
   }
 })
+
+test('[Fail] When: a threshold or wake_at is out of range ; Should: refuse and name the field', () => {
+  for (const [options, message] of [
+    [{ context_warm_at: 0 }, /context_warm_at \(0\) must be at least 1/],
+    [{ context_full_at: 101 }, /context_full_at \(101\) must be at most 100/],
+    [{ context_hot_at: 0, context_warm_at: -1 }, /context_warm_at \(-1\) must be at least 1/],
+    [{ pace_warm_at: 0 }, /pace_warm_at \(0\) must be at least 1/],
+    [{ wake_at: -1 }, /wake_at \(-1\) must be at least 0/],
+    [{ wake_at: 101 }, /wake_at \(101\) must be at most 100/],
+    [{ burst_release_factor: 0 }, /burst_release_factor \(0\) must be above 0/],
+    [{ burst_release_factor: -1 }, /burst_release_factor \(-1\) must be above 0/],
+  ] as const) {
+    expect(() => ladders(options)).toThrow(message)
+  }
+})
+
+test('[Success] When: a value sits on its bound ; Should: load', () => {
+  for (const [options, read, expected] of [
+    [{ context_warm_at: 1 }, (got: ReturnType<typeof ladders>) => got.context[0]?.at, 1],
+    [{ context_full_at: 100 }, (got: ReturnType<typeof ladders>) => got.context[2]?.at, 100],
+    [{ pace_over_at: 10_000 }, (got: ReturnType<typeof ladders>) => got.pace[2]?.at, 10_000],
+    [{ wake_at: 0 }, (got: ReturnType<typeof ladders>) => got.wakeAt, 0],
+    [{ wake_at: 100 }, (got: ReturnType<typeof ladders>) => got.wakeAt, 100],
+    [{ burst_release_factor: 0.001 }, (got: ReturnType<typeof ladders>) => got.tuning.releaseFactor, 0.001],
+  ] as const) {
+    expect(read(ladders(options))).toBe(expected)
+  }
+})
