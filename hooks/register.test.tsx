@@ -727,36 +727,44 @@ test('a reload re-arms', async ($, on) => {
   expect(prompts).toHaveLength(1)
 })
 
-for (const { name, move, wakeAt } of [
-  {
-    name: '[Success] When: resetsAt moves 30 s later after arming ; Should: keep the armed timer and wake once',
-    move: 30_000,
-    wakeAt: HOUR + 60_000,
-  },
-  {
-    name: '[Success] When: resetsAt moves 30 s earlier after arming ; Should: keep the armed timer and wake once',
-    move: -30_000,
-    wakeAt: HOUR + 60_000,
-  },
-  {
-    name: '[Success] When: resetsAt moves exactly reset_jitter_minutes later after arming ; Should: keep the armed timer and wake once',
-    move: 5 * 60_000,
-    wakeAt: HOUR + 6 * 60_000,
-  },
-]) {
-  test(name, async ($, on) => {
-    const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
-    const { prompts, clock, measure } = await timer($, on, { windows })
+test('[Success] When: resetsAt moves 30 s later after arming ; Should: keep the armed timer and wake once', async ($, on) => {
+  const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
+  const { prompts, clock, measure } = await timer($, on, { windows })
 
-    await measure(80, resetIn(HOUR))
-    windows[0] = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(HOUR + move) }
-    await measure(81, resetIn(HOUR + move))
-    await clock.advance(wakeAt - 1)
-    expect(prompts).toEqual([])
-    await clock.advance(1)
-    expect(prompts).toHaveLength(1)
-  })
-}
+  await measure(80, resetIn(HOUR))
+  windows[0] = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(HOUR + 30_000) }
+  await measure(81, resetIn(HOUR + 30_000))
+  await clock.advance(HOUR + 60_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
+
+test('[Success] When: resetsAt moves 30 s earlier after arming ; Should: keep the armed timer and wake once', async ($, on) => {
+  const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
+  const { prompts, clock, measure } = await timer($, on, { windows })
+
+  await measure(80, resetIn(HOUR))
+  windows[0] = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(HOUR + -30_000) }
+  await measure(81, resetIn(HOUR + -30_000))
+  await clock.advance(HOUR + 60_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
+
+test('[Success] When: resetsAt moves exactly reset_jitter_minutes later after arming ; Should: keep the armed timer and wake once', async ($, on) => {
+  const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
+  const { prompts, clock, measure } = await timer($, on, { windows })
+
+  await measure(80, resetIn(HOUR))
+  windows[0] = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(HOUR + 5 * 60_000) }
+  await measure(81, resetIn(HOUR + 5 * 60_000))
+  await clock.advance(HOUR + 6 * 60_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
 
 test('[Success] When: resetsAt moves more than reset_jitter_minutes ; Should: re-arm for the new reset', async ($, on) => {
   const { prompts, clock, measure } = await timer($, on)
@@ -1044,22 +1052,29 @@ test('a reload under a raised wake_at drops the timer', { options: { wake_at: 90
   expect(prompts).toEqual([])
 })
 
-for (const { name, since, prompts: expected } of [
-  { name: '[Success] When: a reload comes after a reset but before its wake ; Should: wake once', since: 30_000, prompts: 1 },
-  { name: '[Success] When: a reload comes once the wake of a past reset is due ; Should: drop the timer', since: 60_000, prompts: 0 },
-]) {
-  test(name, async ($, on) => {
-    const past = resetIn(-since)
-    const { prompts, clock } = await timer($, on, {
-      seed: past,
-      windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
-    })
-
-    await clock.advance(HOUR)
-
-    expect(prompts).toHaveLength(expected)
+test('[Success] When: a reload comes after a reset but before its wake ; Should: wake once', async ($, on) => {
+  const past = resetIn(-30_000)
+  const { prompts, clock } = await timer($, on, {
+    seed: past,
+    windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
   })
-}
+
+  await clock.advance(HOUR)
+
+  expect(prompts).toHaveLength(1)
+})
+
+test('[Success] When: a reload comes once the wake of a past reset is due ; Should: drop the timer', async ($, on) => {
+  const past = resetIn(-60_000)
+  const { prompts, clock } = await timer($, on, {
+    seed: past,
+    windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
+  })
+
+  await clock.advance(HOUR)
+
+  expect(prompts).toHaveLength(0)
+})
 
 test('a clear cancels the timer', async ($, on) => {
   on('session.end', () => ({ sessionId: 's1' }))
