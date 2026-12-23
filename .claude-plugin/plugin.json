@@ -1,6 +1,6 @@
 {
   "name": "headroom",
-  "version": "1.1.3",
+  "version": "1.2.0",
   "description": "Alerts, asks or blocks as the context window fills and the rate-limit pace runs hot.",
   "author": {
     "name": "Rilder Almeida"
@@ -217,6 +217,12 @@
       "title": "Burst symbol",
       "default": "󰈸",
       "description": "The mark the band shows while a burst is on. The default is the Nerd Font fire icon (nf-md-fire, U+F0238): without a Nerd Font in the terminal it shows as an empty box, so set a plain character such as ! instead."
+    },
+    "agents_note": {
+      "type": "boolean",
+      "title": "Subagent resume note",
+      "default": true,
+      "description": "Append a note to each subagent report on whether resuming an idle implementer costs less than a fresh agent."
     }
   }
 }

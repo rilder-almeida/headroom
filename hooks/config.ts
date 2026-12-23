@@ -2,13 +2,14 @@ import type { Action, Level, Tuning } from '../types'
 
 export type { Tuning }
 
-/** Both ladders, the reset-timer threshold, the burst symbol and the tuning numbers, as configured. */
+/** Both ladders, the reset-timer threshold, the burst symbol, the tuning numbers and whether the resume note is on, as configured. */
 export type Ladders = {
   context: readonly Level[]
   pace: readonly Level[]
   wakeAt: number
   symbol: string
   tuning: Tuning
+  agentsNote: boolean
 }
 
 const ACTIONS: readonly Action[] = ['none', 'alert', 'ask', 'block']
@@ -135,4 +136,5 @@ export const ladders = (options: Record<string, unknown>): Ladders => ({
   wakeAt: number(options.wake_at, DEFAULT_WAKE_AT),
   tuning: tuning(options),
   symbol: typeof options.burst_symbol === 'string' && options.burst_symbol.trim() !== '' ? options.burst_symbol.trim() : DEFAULT_SYMBOL,
+  agentsNote: options.agents_note !== false,
 })

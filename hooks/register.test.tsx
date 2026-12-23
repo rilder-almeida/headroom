@@ -1,5 +1,5 @@
-import { expect, mock, test } from 'claude-code/testing'
-import type { On, RenderSurface, SessionRateLimit } from 'claude-code'
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, TurnUsage } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 const HOUR = 3_600_000
@@ -1084,4 +1084,267 @@ test('a broken stored burst state is ignored and logged', async ($, on) => {
   await startWith($, on, { context: 30, used: 1 }, { burst: { latches: 'x' } })
 
   expect(logs).toContain('headroom: its stored burst state is unreadable: {"latches":"x"}')
+})
+
+const A = 'agentaaa1111'
+const B = 'agentbbb2222'
+
+const two = (value: number): string => String(value).padStart(2, '0')
+const hhmm = (ms: number): string => `${two(new Date(ms).getHours())}:${two(new Date(ms).getMinutes())}`
+
+const agent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({
+  id,
+  name,
+  description: `${name} task`,
+  type: 'general-purpose',
+  status: 'completed',
+  kind: 'local_agent',
+  taskStatus: 'completed',
+  label: 'a progress summary',
+  startTime: NOW - 30 * MIN,
+  cwd: '/',
+  tokenCount: 150_000,
+  tokenSamples: [],
+  hasRow: true,
+  lastRequest: { at: NOW - MIN, model: 'claude-opus-5-5', cacheTtl: '5m' },
+  ...extra,
+})
+
+const output = (output_tokens: number): TurnUsage => ({
+  input_tokens: 0,
+  output_tokens,
+  cache_read_input_tokens: 0,
+  cache_creation_input_tokens: 0,
+  model: 'claude-opus-5-5',
+})
+
+const toMain = (agentId: string, parentAgentId?: string): AgentReportInput => ({
+  agentId,
+  parentAgentId,
+  subagentType: 'general-purpose',
+  provider: { plugin: 'engine', tier: 'core' },
+  status: 'completed',
+  text: 'done',
+})
+
+type Step =
+  | { list: AgentInfo[] | 'broken' }
+  | { edit: string | null; tool?: 'Edit' | 'Read' }
+  | { report: AgentReportInput; isConsumed?: boolean }
+  | { advance: number }
+
+const warmA = (context: string, began: string, until: number) =>
+  `headroom: resume impl-a (agentaa): cheaper than a fresh agent (${context} context, under the ${began} it began editing at; cache warm until ${hhmm(until)}).`
+
+type NoteRow = { name: string; options: PluginOptions; steps: Step[]; expected: AgentReportResult[]; fail: { logs: string[] } | undefined }
+
+describe('the resume note', () => {
+  const rows: NoteRow[] = [
+    {
+      name: '[Success] When: an implementer reports to the main conversation with a warm cache ; Should: append its warm note after a blank line',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: A }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: a second edit comes at a larger context ; Should: keep the context of the first edit as began',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a')] },
+        { edit: A },
+        { list: [agent(A, 'impl-a', { tokenCount: 200_000 })] },
+        { edit: A },
+        { report: toMain(A) },
+      ],
+      expected: [
+        {
+          text: `done\n\nheadroom: resume impl-a (agentaa) before ${hhmm(NOW + 4 * MIN)} only: after that a fresh agent is cheaper (200k context, past the 150k it began editing at).`,
+        },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the implementer has usage entries ; Should: take its output off the context',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', { tokenCount: 160_000, usage: [output(10_000)] })] }, { edit: A }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: a non-implementer reports ; Should: append the note of the idle implementer',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'reviewer-b')] },
+        { edit: A },
+        { edit: B, tool: 'Read' },
+        { report: toMain(A) },
+        { report: toMain(B) },
+      ],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the agent is missing from the agent list at its first edit ; Should: record no entry',
+      options: {},
+      steps: [{ list: [] }, { edit: A }, { list: [agent(A, 'impl-a')] }, { report: toMain(A) }],
+      expected: [{ text: 'done' }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another hook consumed the report ; Should: append nothing',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: A }, { report: toMain(A), isConsumed: true }],
+      expected: [{ consumed: 'kept' }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the report is for another agent ; Should: append no note but refresh the reporting entry',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'reviewer-b')] },
+        { edit: A },
+        { report: toMain(A, B) },
+        { report: toMain(B) },
+      ],
+      expected: [{ text: 'done' }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: agents_note is off ; Should: deliver the report text unchanged',
+      options: { agents_note: false },
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: A }, { report: toMain(A) }],
+      expected: [{ text: 'done' }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: a main-conversation edit ; Should: record no entry',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: null }, { report: toMain(A) }],
+      expected: [{ text: 'done' }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: another implementer is still running ; Should: give it no line',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b', { status: 'running' })] },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: 'done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ' + hhmm(NOW + 4 * MIN) + ').' },
+        { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: an idle implementer never reported ; Should: give it no line',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a'), agent(B, 'impl-b')] }, { edit: A }, { edit: B }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: an older idle implementer is still warm ; Should: give its line after the newest',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a'), agent(B, 'impl-b')] },
+        { edit: A },
+        { edit: B },
+        { report: toMain(B) },
+        { advance: MIN },
+        { report: toMain(A) },
+      ],
+      expected: [
+        { text: 'done\n\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ' + hhmm(NOW + 4 * MIN) + ').' },
+        {
+          text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}\nheadroom: resume impl-b (agentbb): cheaper than a fresh agent (150k context, under the 150k it began editing at; cache warm until ${hhmm(NOW + 4 * MIN)}).`,
+        },
+      ],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the reporting implementer is still listed as running ; Should: give it its line',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a', { status: 'running' })] }, { edit: A }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Success] When: the reporting implementer is gone from the agent list ; Should: keep its last numbers',
+      options: {},
+      steps: [{ list: [agent(A, 'impl-a')] }, { edit: A }, { report: toMain(A) }, { list: [] }, { advance: MIN }, { report: toMain(A) }],
+      expected: [{ text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }, { text: `done\n\n${warmA('150k', '150k', NOW + 4 * MIN)}` }],
+      fail: undefined,
+    },
+    {
+      name: '[Fail] When: the agent list fails ; Should: run the call, deliver the report unchanged and log both',
+      options: {},
+      steps: [{ list: 'broken' }, { edit: A }, { report: toMain(A) }],
+      expected: [{ text: 'done' }],
+      fail: {
+        logs: ['headroom: the implementer could not be recorded: HooksError: no implementation for agent.list', 'headroom: the resume note could not be made: HooksError: no implementation for agent.list'],
+      },
+    },
+  ]
+
+  for (const row of rows) {
+    test(row.name, { options: row.options }, async ($, on) => {
+      const clock = mock.clock(on, { now: NOW })
+      const listed: { now: AgentInfo[] | 'broken' } = { now: [] }
+      const ran: string[] = []
+      const logs: string[] = []
+      const consumes = { next: false }
+      const got: AgentReportResult[] = []
+      const edits: string[] = []
+
+      on('agent.list', () => {
+        if (listed.now === 'broken') {
+          throw new Error('list down')
+        }
+
+        return { value: listed.now }
+      })
+      on('tool.call', (_, e) => {
+        ran.push(e.tool_use_id ?? e.tool)
+
+        return { result: {} }
+      })
+      on('agent.report', (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }))
+      on('ui.log', (_, e) => {
+        logs.push(e.text)
+
+        return { value: undefined }
+      })
+      await start(on, $)
+
+      for (const [i, step] of row.steps.entries()) {
+        if ('list' in step) {
+          listed.now = step.list
+        } else if ('edit' in step) {
+          const id = `call-${i}`
+          const agentId = step.edit ?? undefined
+
+          edits.push(id)
+          await (step.tool === 'Read'
+            ? $.tool.call({ tool: 'Read', file_path: '/a.ts', tool_use_id: id, agentId })
+            : $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b', tool_use_id: id, agentId }))
+        } else if ('report' in step) {
+          consumes.next = step.isConsumed === true
+          got.push(await $.agent.report(step.report))
+        } else {
+          await clock.advance(step.advance)
+        }
+      }
+
+      expect(ran).toEqual(edits)
+      expect(got).toEqual(row.expected)
+      expect(logs).toEqual(row.fail?.logs ?? [])
+    })
+  }
 })

@@ -1,14 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { Active, Forecasts, Grant, Held, Hit, Latches, Reading, Samples } from '../types'
+import type { Active, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
+import { contextOf, EDITS, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full } from './band'
 import type { BandInput, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
 import { isForecast, runOut, step } from './forecast'
-import { summary } from './summary'
+import { clockAt, summary } from './summary'
 import {
   atLeast,
   contextHit,
@@ -39,6 +40,7 @@ const trail = atom({ plugin: 'headroom', key: 'trail' } as const, [] as number[]
 const latches = atom({ plugin: 'headroom', key: 'latches' } as const, {} as Latches)
 const calls = atom({ plugin: 'headroom', key: 'calls' } as const, 0)
 const held = atom({ plugin: 'headroom', key: 'held' } as const, {} as Held)
+const implementers = atom({ plugin: 'headroom', key: 'implementers' } as const, {} as Implementers)
 
 const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 
@@ -379,6 +381,36 @@ const measure = async (
   }
 }
 
+const begin = async ($: EngineInterface, id: string) => {
+  const info = (await $.agent.list()).find(one => one.id === id)
+
+  if (info === undefined) {
+    return
+  }
+
+  const seed = refresh({ id, label: '', began: contextOf(info), context: 0, lastAt: null, ttlMs: 0, reportedAt: 0 }, info, 0)
+
+  await update($, implementers, all => ({ [id]: seed, ...all }))
+}
+
+const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
+  const listed = await $.agent.list()
+  const now = await $.clock.now()
+  const info = listed.find(one => one.id === id)
+  const all = await update($, implementers, prev => {
+    const mine = prev[id]
+
+    return mine === undefined || info === undefined ? prev : { ...prev, [id]: refresh(mine, info, now) }
+  })
+  const idle: Implementers = Object.fromEntries(
+    Object.entries(all).filter(
+      ([key, one]) => one !== undefined && one.reportedAt > 0 && (key === id || listed.find(other => other.id === key)?.status !== 'running'),
+    ),
+  )
+
+  return notesOf(idle, now, ms => clockAt(ms, now, offset))
+}
+
 const take = async ($: EngineInterface): Promise<string | null> => {
   let taken: string | null = null
 
@@ -552,6 +584,31 @@ export const register: Register = (on, options) => {
     })
 
     return next(e)
+  })
+
+  on('tool.call', { agentId: /./ }, async ($, e, next) => {
+    if (e.agentId !== undefined && EDITS.includes(e.tool)) {
+      await begin($, e.agentId).catch((error: unknown) => {
+        $.ui.log(`headroom: the implementer could not be recorded: ${String(error)}`, { to: 'debug' })
+      })
+    }
+
+    return next(e)
+  })
+
+  on('agent.report', async ($, e, next) => {
+    const result = await next(e)
+    const notes = await notesFor($, e.agentId).catch((error: unknown) => {
+      $.ui.log(`headroom: the resume note could not be made: ${String(error)}`, { to: 'debug' })
+
+      return ''
+    })
+
+    if (result.consumed !== undefined || e.parentAgentId !== undefined || !config.agentsNote || notes === '') {
+      return result
+    }
+
+    return { ...result, text: `${result.text}\n\n${notes}` }
   })
 
   on('prompt.submit', async ($, e, next) => {

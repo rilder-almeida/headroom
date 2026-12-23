@@ -87,6 +87,7 @@ declare module 'claude-code' {
       latches: Latches
       held: Held
       calls: number
+      implementers: Implementers
     }
   }
 }
