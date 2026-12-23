@@ -4,11 +4,11 @@ import type { AgentStatus, EngineInterface, Register, SessionUsage } from 'claud
 import type { Active, Armed, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
 import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
-import { compact, full } from './band'
-import type { BandInput, Span } from './band'
+import { compact, full, readingsOf, report } from './band'
+import type { BandInput, Readings, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
-import { isForecast, isSameReset, runOut, step } from './forecast'
+import { duration, isForecast, isSameReset, step } from './forecast'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -16,15 +16,11 @@ import {
   effective,
   line,
   paceHit,
-  paceOf,
-  rangeOf,
   sameGate,
   sameLevels,
-  stageOf,
   windowHit,
   windowOf,
 } from './levels'
-import type { Limit } from './levels'
 
 const NOTHING: Active = { context: null, pace: null }
 
@@ -48,71 +44,21 @@ const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 const KIND = { '5h': 'five_hour', '7d': 'seven_day' } as const
 
 /** The run-out text for the window a pace hit came from. */
-const outOf = (hit: Hit, at: Context): string | undefined => {
+const outOf = (hit: Hit, readings: Readings): string | undefined => {
   if (hit.ladder !== 'pace') {
     return undefined
   }
 
-  const kind = KIND[hit.window]
-  const limit = at.limits.find(one => one.kind === kind)
-  const out = limit === undefined ? '·' : runOut(at.stored[kind], limit, at.now, at.tuning)
+  const out = readings.windows.find(one => one.limit.kind === KIND[hit.window])?.out ?? null
 
-  return out === '·' ? undefined : out
+  return out === null ? undefined : duration(out)
 }
 
-type Context = { limits: readonly Limit[]; stored: Forecasts; now: number; tuning: Tuning }
-
-const loud = (active: Active, at: Context): string =>
+const loud = (active: Active, readings: Readings): string =>
   [active.context, active.pace]
     .filter((hit): hit is Hit => hit !== null && atLeast(hit.level.action, 'alert'))
-    .map(hit => line(hit, outOf(hit, at)))
+    .map(hit => line(hit, outOf(hit, readings)))
     .join('\n')
-
-const pct = (value: number): string => `${value}%`.padEnd(5)
-
-const standing = (name: string, value: number, ladder: Ladders['context']): string =>
-  `${name} ${rangeOf(value, ladder)}`
-
-const window = (usage: Limit, band: BandInput): string => {
-  const { now, config, stored } = band
-  const name = windowOf(usage.kind)?.label ?? usage.kind
-  const reset = usage.resetsAt === undefined ? NaN : Date.parse(usage.resetsAt)
-
-  if (reset <= now) {
-    return `${name} reset, no reading since`
-  }
-
-  const pace = paceOf(usage, now, config.tuning.warmup)
-  const head = `${name.padEnd(9)}${pct(usage.percentUsed)}`
-  const out = `out ${runOut(stored[usage.kind], usage, now, config.tuning)}`
-
-  if (pace === null) {
-    return `${head}${'pace n/a'.padEnd(11)}${''.padEnd(17)}${out}`
-  }
-
-  const level = windowHit(usage, now, config.pace, band.held, config.tuning)?.level.name ?? 'ok'
-  const speed = `pace ${pace.value > 0 ? '+' : ''}${pace.value}%`
-
-  return `${head}${speed.padEnd(11)}${standing(level, pace.value, config.pace).padEnd(17)}${out}`
-}
-
-const report = (usage: SessionUsage, band: BandInput): string => {
-  const { config } = band
-  const percent = usage.context.percent
-  const lines = [
-    percent === undefined
-      ? 'context n/a'
-      : `${'context'.padEnd(9)}${pct(percent)}${standing(contextHit(percent, config.context, band.held, config.tuning)?.level.name ?? 'ok', percent, config.context)}`,
-  ]
-
-  if (usage.rateLimits.length === 0) {
-    lines.push('no rate-limit windows (no subscription)')
-  }
-
-  const footer = summary(band)
-
-  return [...lines, ...usage.rateLimits.map(limit => window(limit, band)), ...(footer === '' ? [] : ['', footer])].join('\n')
-}
 
 const STORE_KEY = 'forecast'
 const SAMPLES_KEY = 'samples'
@@ -197,7 +143,7 @@ const wake = async ($: EngineInterface, config: Ladders) => {
     return
   }
 
-  const fresh = report(usage, await bandOf($, config, readingOf(usage)))
+  const fresh = report(await bandOf($, config, readingOf(usage)))
 
   await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
 }
@@ -300,7 +246,6 @@ const measureNow = async (
     }),
   )
   const stored = { ...kept, ...stepped }
-  const at: Context = { limits: e.rateLimits, stored, now, tuning: config.tuning }
 
   await update($, forecast, () => stored)
   await update($, reading, () => readingOf(e))
@@ -374,7 +319,7 @@ const measureNow = async (
 
   if (!sameLevels(before, active)) {
     if (atLeast(effective(active), 'alert')) {
-      const text = loud(active, at)
+      const text = loud(active, readingsOf({ ...(await bandOf($, config, readingOf(e))), now }))
       await update($, pending, () => text)
     } else if (atLeast(effective(before), 'alert')) {
       await update($, pending, () => null)
@@ -649,11 +594,11 @@ export const register: Register = (on, options) => {
 
     const state = await current($)
     const last = await read($, reading)
-    const at: Context = { limits: last?.rateLimits ?? [], stored: await read($, forecast), now: await $.clock.now(), tuning: config.tuning }
+    const readings = readingsOf(await bandOf($, config, last))
 
     for (;;) {
       const action = actionOf(state)
-      const reason = loud(state.active, at)
+      const reason = loud(state.active, readings)
 
       if (action === 'block') {
         return { deny: reason }
@@ -806,7 +751,7 @@ export const register: Register = (on, options) => {
     await read($, tick)
     const band = await bandOf($, config, await read($, reading))
     const isFull = await read($, details)
-    const footer = isFull ? summary(band) : ''
+    const footer = isFull ? summary(band, readingsOf(band)) : ''
     const rows = isFull ? [[{ text: 'headroom' }], [{ text: ' ' }], ...full(band)] : [compact(band)]
     const toggle = async () => {
       const shown = await update($, details, open => !open)
@@ -851,7 +796,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'headroom' }, async $ => ({
-    text: await $.session.usage().then(async usage => report(usage, await bandOf($, config, readingOf(usage)))),
+    text: await $.session.usage().then(async usage => report(await bandOf($, config, readingOf(usage)))),
     isTextDisplayOnly: true,
   }))
 }

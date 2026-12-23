@@ -105,10 +105,3 @@ export const isForecast = (value: unknown): value is Forecast =>
   isNumber(value.used) &&
   typeof value.resetsAt === 'string' &&
   isNumber(value.rate)
-
-/** The run-out text of a window from its stored forecast: a duration, or `·` when it lasts to its reset. */
-export const runOut = (stored: Forecast | undefined, limit: Limit, now: number, tuning: Tuning): string => {
-  const out = outIn(step(stored, limit, now, tuning), limit, now)
-
-  return out === null ? '·' : duration(out)
-}

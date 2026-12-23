@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
+import { readingsOf } from './band'
 import type { BandInput } from './band'
 import { ladders } from './config'
 import { clockAt, summary } from './summary'
@@ -80,7 +81,7 @@ describe('summary', () => {
         expected: 'Context is ok at 10%.',
       },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
-      expect(summary(row.input), row.name).toBe(row.expected)
+      expect(summary(row.input, readingsOf(row.input)), row.name).toBe(row.expected)
     }
   })
 
@@ -97,24 +98,28 @@ describe('summary', () => {
         expected: 'Context is warm at 45%.',
       },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
-      expect(summary(row.input), row.name).toBe(row.expected)
+      expect(summary(row.input, readingsOf(row.input)), row.name).toBe(row.expected)
     }
   })
 
   test('[Success] When: a spike has its latch out ; Should: not report the burst', () => {
-    expect(summary(band(52, [TIGHT_5H], [41, 52], SPIKE))).toBe(
+    const spike = band(52, [TIGHT_5H], [41, 52], SPIKE)
+
+    expect(summary(spike, readingsOf(spike))).toBe(
       'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44.',
     )
   })
 
   test('[Success] When: there is no reading yet ; Should: give an empty summary', () => {
-    expect(summary({ ...band(10, []), reading: null })).toBe('')
+    const none = { ...band(10, []), reading: null }
+
+    expect(summary(none, readingsOf(none))).toBe('')
   })
 
   test('[Success] When: a context burst spans several calls ; Should: count them', () => {
-    expect(summary(band(45, [], [30, 33, 36, 39, 42, 45], {}, { context: LIT }))).toBe(
-      'Context is warm at 45%, up 15% in the last 5 tool calls.',
-    )
+    const several = band(45, [], [30, 33, 36, 39, 42, 45], {}, { context: LIT })
+
+    expect(summary(several, readingsOf(several))).toBe('Context is warm at 45%, up 15% in the last 5 tool calls.')
   })
 })
 

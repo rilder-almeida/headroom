@@ -4,6 +4,7 @@ import type { Forecasts, Held, Implementers, Latches, LevelName, Reading, Sample
 import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
 import { duration, outIn, step } from './forecast'
+import { summary } from './summary'
 import { contextHit, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
 import type { Limit } from './levels'
 
@@ -52,15 +53,15 @@ export type Readings = { context: ContextReading; windows: readonly WindowReadin
 
 const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const { now, config } = band
-  const window = windowOf(limit.kind)
+  const known = windowOf(limit.kind)
   const parsed = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
   const reset = Number.isNaN(parsed) ? null : parsed
   const pace = paceOf(limit, now, config.tuning.warmup)?.value ?? null
 
   return {
     limit,
-    label: window?.label ?? limit.kind,
-    isKnown: window !== undefined,
+    label: known?.label ?? limit.kind,
+    isKnown: known !== undefined,
     reset,
     isReset: reset !== null && reset <= now,
     pace,
@@ -114,16 +115,20 @@ const pad = (text: string, to: number): string => text + ' '.repeat(Math.max(0, 
 
 type Column = { label: string; used: string; pace: string; level: string; color: Color; out: string; isBurst: boolean }
 
+const signed = (pace: number): string => `${pace > 0 ? '+' : ''}${pace}%`
+
+const outText = (out: number | null): string => (out === null ? '·' : duration(out))
+
 const windows = (readings: Readings): Column[] =>
   readings.windows
     .filter(one => one.isKnown)
     .map(one => ({
       label: one.label,
       used: `${one.limit.percentUsed}%`,
-      pace: one.pace === null ? 'n/a' : `${one.pace > 0 ? '+' : ''}${one.pace}%`,
+      pace: one.pace === null ? 'n/a' : signed(one.pace),
       level: one.range === null ? '·' : `${one.level} ${one.range}`,
       color: COLORS[one.level],
-      out: one.out === null ? '·' : duration(one.out),
+      out: outText(one.out),
       isBurst: one.isBurst,
     }))
 
@@ -224,4 +229,40 @@ export const full = (band: BandInput): Span[][] => {
     }),
     ...agents(band),
   ]
+}
+
+const pct = (value: number): string => `${value}%`.padEnd(5)
+
+const windowLine = (one: WindowReading): string => {
+  if (one.isReset) {
+    return `${one.label} reset, no reading since`
+  }
+
+  const head = `${one.label.padEnd(9)}${pct(one.limit.percentUsed)}`
+  const out = `out ${outText(one.out)}`
+
+  if (one.pace === null) {
+    return `${head}${'pace n/a'.padEnd(11)}${''.padEnd(17)}${out}`
+  }
+
+  return `${head}${`pace ${signed(one.pace)}`.padEnd(11)}${`${one.level} ${one.range}`.padEnd(17)}${out}`
+}
+
+/** The text report of `/headroom` and the wake prompt: the context line, one line per window, then the summary. */
+export const report = (band: BandInput): string => {
+  const readings = readingsOf(band)
+  const { context } = readings
+  const lines = [
+    context.percent === undefined
+      ? 'context n/a'
+      : `${'context'.padEnd(9)}${pct(context.percent)}${context.level} ${context.range}`,
+  ]
+
+  if (readings.windows.length === 0) {
+    lines.push('no rate-limit windows (no subscription)')
+  }
+
+  const footer = summary(band, readings)
+
+  return [...lines, ...readings.windows.map(windowLine), ...(footer === '' ? [] : ['', footer])].join('\n')
 }

@@ -1,8 +1,6 @@
-import type { BandInput } from './band'
+import type { BandInput, ContextReading, Readings, WindowReading } from './band'
 import { contextRise, lookbackOf, span, usageRate } from './burst'
-import { duration, outIn, step } from './forecast'
-import { contextHit, paceOf, windowHit, windowOf } from './levels'
-import type { Limit } from './levels'
+import { duration } from './forecast'
 
 const HOUR = 3_600_000
 
@@ -39,22 +37,18 @@ const perHour = (rate: number): string => {
 
 type Part = { label: string; out: number | null; head: string; burst: string }
 
-const part = (band: BandInput, limit: Limit): Part | null => {
-  const window = windowOf(limit.kind)
-  const pace = paceOf(limit, band.now, band.config.tuning.warmup)
-  const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+const part = (band: BandInput, one: WindowReading): Part | null => {
+  const { limit, out, pace, reset } = one
 
-  if (window === undefined || pace === null || Number.isNaN(reset)) {
+  if (!one.isKnown || pace === null || reset === null) {
     return null
   }
 
-  const level = windowHit(limit, band.now, band.config.pace, band.held, band.config.tuning)?.level.name ?? 'ok'
-  const out = outIn(step(band.stored[limit.kind], limit, band.now, band.config.tuning), limit, band.now)
   const fate =
     out === null
       ? `lasts to its reset ${when(band, reset)}`
       : `runs out ${duration(reset - band.now - out)} before its reset, ${when(band, band.now + out)}`
-  const rate = band.latches[limit.kind]?.isOn === true ? usageRate(band.samples[limit.kind], limit, band.now, band.config.tuning) : null
+  const rate = one.isBurst ? usageRate(band.samples[limit.kind], limit, band.now, band.config.tuning) : null
   const empty = rate === null ? Infinity : band.now + (100 - limit.percentUsed) / rate
   const burst =
     rate === null
@@ -62,37 +56,36 @@ const part = (band: BandInput, limit: Limit): Part | null => {
       : ` The last ${span(lookbackOf(limit.kind, band.config.tuning) ?? 0)} burned ${perHour(rate)}% per hour${empty < reset ? `, enough to empty it by ${clockAt(empty, band.now, band.offset)}` : ''}.`
 
   return {
-    label: window.label,
+    label: one.label,
     out,
-    head: `The ${window.label} window is ${level} at ${pace.value > 0 ? '+' : ''}${pace.value}% pace and ${fate}`,
+    head: `The ${one.label} window is ${one.level} at ${pace > 0 ? '+' : ''}${pace}% pace and ${fate}`,
     burst,
   }
 }
 
-const context = (band: BandInput): string => {
-  const percent = band.reading?.context
+const context = (band: BandInput, reading: ContextReading): string => {
+  const { percent } = reading
 
   if (percent === undefined) {
     return ''
   }
 
-  const level = contextHit(percent, band.config.context, band.held, band.config.tuning)?.level.name ?? 'ok'
-  const rise = band.latches.context?.isOn === true ? contextRise(band.trail) : null
+  const rise = reading.isBurst ? contextRise(band.trail) : null
   const calls = band.trail.length - 1
   const growth = rise === null || rise <= 0 ? '' : `, up ${rise}% in the last ${calls} tool call${calls === 1 ? '' : 's'}`
 
-  return `Context is ${level} at ${percent}%${growth}.`
+  return `Context is ${reading.level} at ${percent}%${growth}.`
 }
 
 /** One plain-prose diagnosis of context and each window: level, pace, run-out against the reset, and any burst. */
-export const summary = (band: BandInput): string => {
+export const summary = (band: BandInput, readings: Readings): string => {
   if (band.reading === null) {
     return ''
   }
 
-  const parts = [...band.reading.rateLimits]
-    .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind))
-    .map(limit => part(band, limit))
+  const parts = [...readings.windows]
+    .sort((a, b) => ORDER.indexOf(a.limit.kind) - ORDER.indexOf(b.limit.kind))
+    .map(one => part(band, one))
     .filter((one): one is Part => one !== null)
   const early = parts.filter(one => one.out !== null)
   const tighter = early.length > 1 ? early.reduce((a, b) => ((b.out ?? 0) < (a.out ?? 0) ? b : a)) : undefined
@@ -102,5 +95,5 @@ export const summary = (band: BandInput): string => {
     return `${one.head}${tail}.${one.burst}`
   })
 
-  return [context(band), ...windows].filter(text => text !== '').join(' ')
+  return [context(band, readings.context), ...windows].filter(text => text !== '').join(' ')
 }

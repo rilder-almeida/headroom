@@ -382,6 +382,7 @@ describe('the implementers block in the full view', () => {
   })
 })
 
+const HOT = { kind: 'five_hour', percentUsed: 81, resetsAt: at(2.5 * HOUR) }
 const FIVE = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
 
 describe('readingsOf', () => {
@@ -518,6 +519,50 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+      },
+      {
+        name: '[Success] When: no stored forecast ; Should: give the run-out 35m from now',
+        band: input(10, [HOT]),
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: HOT,
+              label: '5h',
+              isKnown: true,
+              reset: NOW + 2.5 * HOUR,
+              isReset: false,
+              pace: 62,
+              level: 'hot',
+              range: '<100%',
+              out: expect.any(Number),
+              isBurst: false,
+            },
+          ],
+        },
+        outs: ['35m'],
+      },
+      {
+        name: '[Success] When: a slow stored rate ; Should: last to the reset',
+        band: { ...input(10, [HOT]), stored: { five_hour: { at: NOW - MIN, used: 81, resetsAt: HOT.resetsAt, rate: 1 / HOUR } } },
+        expected: {
+          context: { percent: 10, level: 'ok', range: '<45%', stage: 0, isBurst: false },
+          windows: [
+            {
+              limit: HOT,
+              label: '5h',
+              isKnown: true,
+              reset: NOW + 2.5 * HOUR,
+              isReset: false,
+              pace: 62,
+              level: 'hot',
+              range: '<100%',
+              out: null,
+              isBurst: false,
+            },
+          ],
+        },
+        outs: [null],
       },
       {
         name: '[Success] When: no context figure ; Should: give stage -1, no range and no burst even with the context latch on',
