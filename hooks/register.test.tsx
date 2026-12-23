@@ -1408,7 +1408,8 @@ type TickStep =
   | { start: true }
   | { look: true }
   | { count: true }
-  | { breakTick: true }
+  | { refuse: { event: 'state.get' | 'state.set'; key: string } }
+  | { allow: true }
 
 type TickRow = { name: string; options: PluginOptions; steps: TickStep[]; segments: (string | null)[]; draws: number; fail: { logs: string[] } | undefined }
 
@@ -1496,10 +1497,69 @@ describe('the resume segment over time', () => {
     {
       name: '[Fail] When: the redraw write fails ; Should: log it, keep the segment and stop the timer',
       options: {},
-      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { breakTick: true }, { count: true }, { advance: 12_001 }, { look: true }],
+      steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { refuse: { event: 'state.set', key: 'tick' } }, { count: true }, { advance: 12_001 }, { look: true }],
       segments: ['⟲ <4m'],
       draws: 1,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
+    },
+    {
+      name: '[Fail] When: the stamp write fails ; Should: log it, run the call and keep the segment',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { refuse: { event: 'state.set', key: 'implementers' } },
+        { advance: 1_000 },
+        { count: true },
+        { call: A },
+        { look: true },
+      ],
+      segments: ['⟲ <4m'],
+      draws: 0,
+      fail: { logs: ['headroom: the tool call could not be stamped: HooksError: headroom: $.state.set: implementers down'] },
+    },
+    {
+      name: '[Fail] When: the implementers read fails at a later report ; Should: log both failures and leave no timer',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { refuse: { event: 'state.get', key: 'implementers' } },
+        { report: A },
+        { allow: true },
+        { advance: 0 },
+        { count: true },
+        { advance: 10 * MIN },
+      ],
+      segments: [],
+      draws: 0,
+      fail: {
+        logs: [
+          'headroom: the resume note could not be made: HooksError: headroom: $.state.get: implementers down',
+          'headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down',
+        ],
+      },
+    },
+    {
+      name: '[Fail] When: the implementers read fails at a session start ; Should: log it and arm no timer',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { end: true },
+        { refuse: { event: 'state.get', key: 'implementers' } },
+        { start: true },
+        { allow: true },
+        { advance: 0 },
+        { count: true },
+        { advance: 10 * MIN },
+      ],
+      segments: [],
+      draws: 0,
+      fail: { logs: ['headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down'] },
     },
   ]
 
@@ -1510,19 +1570,14 @@ describe('the resume segment over time', () => {
       const logs: string[] = []
       const seen: (string | null)[] = []
       const drawn = { count: 0 }
-      const broken = { tick: false }
+      const refused: { event: string; key: string }[] = []
 
       on('agent.list', () => ({ value: listed.now }))
       on('tool.call', () => ({ result: {} }))
       on('agent.report', (_, e) => ({ text: e.text }))
       on('session.end', () => ({ sessionId: 's1' }))
-      on('state.set', (_, e, next) => {
-        if (broken.tick && e.key === 'tick') {
-          return { deny: 'tick down' }
-        }
-
-        return next(e)
-      })
+      on('state.set', (_, e, next) => (refused.some(one => one.event === 'state.set' && one.key === e.key) ? { deny: `${e.key} down` } : next(e)))
+      on('state.get', (_, e, next) => (refused.some(one => one.event === 'state.get' && one.key === e.key) ? { deny: `${e.key} down` } : next(e)))
       on('ui.log', (_, e) => {
         logs.push(e.text)
 
@@ -1556,8 +1611,10 @@ describe('the resume segment over time', () => {
           seen.push((await band.find({ type: 'Text', text: /^\s*⟲ <\d+m$/ }))?.text.trim() ?? null)
         } else if ('count' in step) {
           drawn.count = 0
+        } else if ('allow' in step) {
+          refused.length = 0
         } else {
-          broken.tick = true
+          refused.push(step.refuse)
         }
       }
 
