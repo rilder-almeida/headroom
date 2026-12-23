@@ -619,10 +619,10 @@ test('parallel calls share one ask', async ($, on) => {
   expect(ran.sort()).toEqual(['a', 'b'])
 })
 
-type TimerSetup = { seed?: string; isSubmitBroken?: boolean; windows?: SessionRateLimit[] }
+type TimerSetup = { seed?: string; isSubmitBroken?: boolean; windows?: SessionRateLimit[]; down?: { now: boolean } }
 
 const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
-  const { seed, isSubmitBroken = false } = setup
+  const { seed, isSubmitBroken = false, down = { now: false } } = setup
   const windows = setup.windows ?? [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }]
   const toasts: string[] = []
   const prompts: string[] = []
@@ -643,7 +643,11 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
     return { text: e.text }
   })
   on('session.measure', (_, e) => ({ changed: e.changed }))
-  usage(on, 20, windows)
+  on('session.usage', () =>
+    down.now
+      ? { deny: 'usage down' }
+      : { value: { startedAt: NOW, context: { window: 1_000_000, percent: 20 }, rateLimits: windows } },
+  )
   mock.store(on)
   on('command.register', () => ({ value: { command: 'headroom' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -783,6 +787,29 @@ test('[Success] When: a reload comes after the armed time but before a later res
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(2 * 60_000) }],
   })
 
+  await clock.advance(3 * 60_000 - 1)
+  expect(prompts).toEqual([])
+  await clock.advance(1)
+  expect(prompts).toHaveLength(1)
+})
+
+test('[Success] When: the usage read fails inside the wake ; Should: let the next reading arm the timer again', async ($, on) => {
+  const down = { now: false }
+  const logs: string[] = []
+
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  const { prompts, clock, measure } = await timer($, on, { down })
+
+  await measure(80, resetIn(HOUR))
+  down.now = true
+  await clock.advance(HOUR + 60_000)
+  down.now = false
+  expect(logs.filter(text => text.includes('wake failed') && text.includes('usage down'))).toHaveLength(1)
+  await measure(81, resetIn(HOUR + 3 * 60_000))
   await clock.advance(3 * 60_000 - 1)
   expect(prompts).toEqual([])
   await clock.advance(1)

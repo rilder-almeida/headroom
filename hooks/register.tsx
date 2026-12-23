@@ -186,6 +186,8 @@ const isSameAs = (armed: string | null, resetsAt: string | undefined, config: La
 const wake = async ($: EngineInterface, config: Ladders) => {
   timer = null
   const armed = await read($, armedFor)
+
+  await update($, armedFor, () => null)
   const usage = await $.session.usage()
   const hot = usage.rateLimits.find(limit => limit.kind === 'five_hour')
 
@@ -195,7 +197,6 @@ const wake = async ($: EngineInterface, config: Ladders) => {
     return
   }
 
-  await update($, armedFor, () => null)
   const fresh = report(usage, await bandOf($, config, readingOf(usage)))
 
   await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
