@@ -1124,13 +1124,21 @@ test('[Success] When: no reading comes at start and wake_at is above the stored 
   expect(prompts).toEqual([])
 })
 
-test('[Success] When: the usage read fails at start ; Should: keep the stored timer and wake once', async ($, on) => {
+test('[Success] When: the usage read fails at start ; Should: log it, keep the stored timer and wake once', async ($, on) => {
   const down = { now: true }
+  const logs: string[] = []
+
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
   const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, down })
 
   down.now = false
   await clock.advance(HOUR / 2 + 60_000)
 
+  expect(logs.filter(text => text.includes('usage read at session start failed') && text.includes('usage down'))).toHaveLength(1)
   expect(prompts).toHaveLength(1)
 })
 
