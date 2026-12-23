@@ -591,9 +591,15 @@ export const register: Register = (on, options) => {
 
     if (armed !== null) {
       const now = await $.clock.now()
-      const hot = (await $.session.usage()).rateLimits.find(
-        limit => limit.kind === 'five_hour' && isSameAs(armed, limit.resetsAt, config),
+      const limits = await $.session.usage().then(
+        usage => usage.rateLimits,
+        (error: unknown) => {
+          $.ui.log(`headroom: the usage read at session start failed: ${String(error)}`, { to: 'debug' })
+
+          return []
+        },
       )
+      const hot = limits.find(limit => limit.kind === 'five_hour' && isSameAs(armed, limit.resetsAt, config))
       const latest = Math.max(Date.parse(armed.resetsAt), Date.parse(hot?.resetsAt ?? armed.resetsAt))
       const isStillDue = config.wakeAt > 0 && armed.used >= config.wakeAt && latest + config.tuning.wakeDelay > now
 
