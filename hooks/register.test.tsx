@@ -1200,18 +1200,21 @@ test('only the usage part of the burst state is stored', async ($, on) => {
   expect(kept.held.context).toBeUndefined()
 })
 
-for (const [name, stored, expected] of [
-  ['a stored lit usage burst stays quiet after a restart', { latches: { five_hour: LIT_5H }, held: {} }, undefined],
-  ['a stored dark usage burst lights after a restart', { latches: {}, held: {} }, [BURST_5H]],
-] as const) {
-  test(name, async ($, on) => {
-    const { tool } = await startWith($, on, { context: 30, used: 30 }, { samples: SPIKE_SAMPLES, burst: stored })
+test('[Success] When: a stored usage burst is lit at a restart ; Should: stay quiet', async ($, on) => {
+  const { tool } = await startWith($, on, { context: 30, used: 30 }, { samples: SPIKE_SAMPLES, burst: { latches: { five_hour: LIT_5H }, held: {} } })
 
-    const ran = await tool(30, 30)
+  const ran = await tool(30, 30)
 
-    expect(ran.additionalContext).toEqual(expected)
-  })
-}
+  expect(ran.additionalContext).toBeUndefined()
+})
+
+test('[Success] When: a stored usage burst is dark at a restart ; Should: light it', async ($, on) => {
+  const { tool } = await startWith($, on, { context: 30, used: 30 }, { samples: SPIKE_SAMPLES, burst: { latches: {}, held: {} } })
+
+  const ran = await tool(30, 30)
+
+  expect(ran.additionalContext).toEqual([BURST_5H])
+})
 
 test('a new session tells its own context burst', async ($, on) => {
   const stored = { latches: { context: { isOn: true, belowSince: null, told: { at: 2, value: 11 } } }, held: { context: 'warm' } }
@@ -1263,20 +1266,25 @@ test('[Success] When: one reading throws while two more wait ; Should: run the n
   expect(ran.flatMap(one => one.additionalContext ?? [])).toEqual([WARM_50])
 })
 
-for (const [name, held, expected] of [
-  ['a stored margin holds the 7d level after a restart', { seven_day: 'warm' }, 'warm'],
-  ['without a stored margin the 7d level drops', {}, 'ok'],
-] as const) {
-  test(name, async ($, on) => {
-    mock.clock(on, { now: NOW })
-    usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
-    await start(on, $, { burst: { latches: {}, held } })
+test('[Success] When: a stored margin holds the 7d level at a restart ; Should: keep it warm', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
+  await start(on, $, { burst: { latches: {}, held: { seven_day: 'warm' } } })
 
-    const { text } = await run($)
+  const { text } = await run($)
 
-    expect(text).toContain(`7d       70%  pace +18%  ${expected}`)
-  })
-}
+  expect(text).toContain('7d       70%  pace +18%  warm')
+})
+
+test('[Success] When: no margin is stored at a restart ; Should: drop the 7d level to ok', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
+  await start(on, $, { burst: { latches: {}, held: {} } })
+
+  const { text } = await run($)
+
+  expect(text).toContain('7d       70%  pace +18%  ok')
+})
 
 test('a failed store write is tried again on the next reading', async ($, on) => {
   const writes: unknown[] = []
