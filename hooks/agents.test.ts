@@ -2,7 +2,7 @@ import type { AgentInfo, TurnUsage } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Implementer, Implementers } from '../types'
-import { agentRows, contextOf, deadlineOf, EDITS, noteOf, notesOf, refresh, ttlOf } from './agents'
+import { agentRows, boundOf, contextOf, deadlineOf, EDITS, noteOf, notesOf, refresh, ttlOf } from './agents'
 import { plain } from './band'
 
 const MIN = 60_000
@@ -48,39 +48,39 @@ const info = (extra: Partial<AgentInfo>): AgentInfo => ({
 describe('noteOf', () => {
   for (const [name, input, expected] of [
     [
-      '[Success] When: cache warm and context under began ; Should: say resume before the deadline, then while under began',
+      '[Success] When: cache warm and context under began ; Should: say resuming is cheaper until the deadline',
       one(150_000, NOW - MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 150k context; it began editing at 165k. Its cache stays warm until 21:14.\nResume before 21:14: it re-reads from cache. After that, resuming still costs no more than a fresh agent while it stays under 165k.',
+      'headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, under the 165k it began editing at; cache warm until 21:14).',
     ],
     [
       '[Success] When: cache warm and context past began ; Should: say resume before the deadline only',
       one(260_000, NOW - MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 260k context; it began editing at 165k. Its cache stays warm until 21:14.\nResume before 21:14 only. After that, a fresh agent costs less: this one is past the 165k it needed to start editing.',
+      'headroom: resume fix-r3 (a1b2c3d) before 21:14 only: after that a fresh agent is cheaper (260k context, past the 165k it began editing at).',
     ],
     [
-      '[Success] When: cache cold and context under began ; Should: say resuming costs no more while under began',
+      '[Success] When: cache cold and context under began ; Should: say resuming is no dearer',
       one(150_000, NOW - 6 * MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 150k context; it began editing at 165k. Its cache went cold at 21:14.\nResuming it still costs no more than a fresh agent while it stays under 165k.',
+      'headroom: resume fix-r3 (a1b2c3d): no dearer than a fresh agent (150k context, under the 165k it began editing at; cache cold).',
     ],
     [
-      '[Success] When: cache cold and context past began ; Should: say a fresh agent costs less',
+      '[Success] When: cache cold and context past began ; Should: say start a fresh agent',
       one(260_000, NOW - 6 * MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 260k context; it began editing at 165k. Its cache went cold at 21:14.\nA fresh agent costs less: this one is past the 165k it needed to start editing.',
+      'headroom: start a fresh agent instead of resuming fix-r3 (a1b2c3d): cheaper (260k context, past the 165k it began editing at; cache cold).',
     ],
     [
-      '[Success] When: no last request ; Should: say the cache is cold with no time',
-      one(260_000, null),
-      'headroom: fix-r3 (a1b2c3d) is idle at 260k context; it began editing at 165k. Its cache is cold.\nA fresh agent costs less: this one is past the 165k it needed to start editing.',
+      '[Success] When: no last request ; Should: count the cache as cold',
+      one(150_000, null),
+      'headroom: resume fix-r3 (a1b2c3d): no dearer than a fresh agent (150k context, under the 165k it began editing at; cache cold).',
     ],
     [
       '[Success] When: context equals began ; Should: count it as under began',
       one(165_000, NOW - 6 * MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 165k context; it began editing at 165k. Its cache went cold at 21:14.\nResuming it still costs no more than a fresh agent while it stays under 165k.',
+      'headroom: resume fix-r3 (a1b2c3d): no dearer than a fresh agent (165k context, under the 165k it began editing at; cache cold).',
     ],
     [
       '[Success] When: the deadline is now ; Should: count the cache as cold',
-      one(150_000, NOW - 5 * MIN),
-      'headroom: fix-r3 (a1b2c3d) is idle at 150k context; it began editing at 165k. Its cache went cold at 21:14.\nResuming it still costs no more than a fresh agent while it stays under 165k.',
+      one(260_000, NOW - 5 * MIN),
+      'headroom: start a fresh agent instead of resuming fix-r3 (a1b2c3d): cheaper (260k context, past the 165k it began editing at; cache cold).',
     ],
   ] as const) {
     test(name, () => {
@@ -88,11 +88,37 @@ describe('noteOf', () => {
     })
   }
 
-  test('[Success] When: the cache is warm ; Should: give the clock the deadline', () => {
-    expect(noteOf(one(150_000, NOW - MIN), NOW, ms => String(ms)).split('\n')[0]).toBe(
-      `headroom: fix-r3 (a1b2c3d) is idle at 150k context; it began editing at 165k. Its cache stays warm until ${NOW + 4 * MIN}.`,
-    )
-  })
+  for (const [name, input, expected] of [
+    [
+      '[Success] When: warm and under began ; Should: give the clock the deadline',
+      one(150_000, NOW - MIN),
+      `headroom: resume fix-r3 (a1b2c3d): cheaper than a fresh agent (150k context, under the 165k it began editing at; cache warm until ${NOW + 4 * MIN}).`,
+    ],
+    [
+      '[Success] When: warm and past began ; Should: give the clock the deadline',
+      one(260_000, NOW - MIN),
+      `headroom: resume fix-r3 (a1b2c3d) before ${NOW + 4 * MIN} only: after that a fresh agent is cheaper (260k context, past the 165k it began editing at).`,
+    ],
+  ] as const) {
+    test(name, () => {
+      expect(noteOf(input, NOW, ms => String(ms))).toBe(expected)
+    })
+  }
+})
+
+describe('boundOf', () => {
+  for (const [name, deadline, expected] of [
+    ['[Success] When: 3m12 left ; Should: give <4m', NOW + 3 * MIN + 12_000, '<4m'],
+    ['[Success] When: 3m00 left ; Should: give <4m', NOW + 3 * MIN, '<4m'],
+    ['[Success] When: 59s left ; Should: give <1m', NOW + 59_000, '<1m'],
+    ['[Success] When: nothing left ; Should: give null', NOW, null],
+    ['[Success] When: past the deadline ; Should: give null', NOW - MIN, null],
+    ['[Success] When: no deadline ; Should: give null', null, null],
+  ] as const) {
+    test(name, () => {
+      expect(boundOf(deadline, NOW)).toBe(expected)
+    })
+  }
 })
 
 describe('contextOf', () => {
@@ -157,15 +183,28 @@ const four: Implementers = {
   d: one(150_000, NOW - MIN, { id: 'dddddddddd4', label: 'fourth', reportedAt: NOW - 2 * MIN }),
 }
 
+const cold = (label: string, reportedAt: number): Implementer => one(150_000, NOW - 6 * MIN, { id: `${label}-0000000`, label, reportedAt })
+
 describe('notesOf', () => {
   for (const [name, input, expected] of [
-    ['[Success] When: four implementers ; Should: give the three most recently reported, newest first', four, ['second', 'fourth', 'third']],
+    ['[Success] When: four warm implementers ; Should: give the three most recently reported, newest first', four, ['second', 'fourth', 'third']],
+    [
+      '[Success] When: the newest is cold ; Should: still give it, first',
+      { a: cold('newest', NOW), b: four.b },
+      ['newest', 'second'],
+    ],
+    [
+      '[Success] When: an older one is cold ; Should: leave it out',
+      { a: four.b, b: cold('older', NOW - 2 * MIN), c: four.c },
+      ['second', 'third'],
+    ],
+    ['[Success] When: only the newest, cold ; Should: give it', { a: cold('newest', NOW) }, ['newest']],
     ['[Success] When: no implementers ; Should: give no note', {}, []],
     ['[Success] When: an id with no entry ; Should: skip it', { a: undefined, b: one(150_000, null) }, ['fix-r3']],
   ] as const) {
     test(name, () => {
       const text = notesOf(input, NOW, at)
-      const labels = text === '' ? [] : text.split('\n').filter((_, i) => i % 2 === 0).map(line => line.split(' ')[1])
+      const labels = text === '' ? [] : text.split('\n').map(line => /resum(?:e|ing) (\S+) \(/.exec(line)?.[1])
 
       expect(labels).toEqual(expected)
     })
@@ -182,9 +221,14 @@ describe('agentRows', () => {
       },
       [
         'agents          context   began at   cache',
-        'fix-r3          150k      165k       warm 3m',
+        'fix-r3          150k      165k       warm <4m',
         'impl-p2         260k      165k       cold',
       ],
+    ],
+    [
+      '[Success] When: an older implementer is cold ; Should: still draw it',
+      { a: four.b, b: cold('older', NOW - 2 * MIN) },
+      ['agents          context   began at   cache', 'second          150k      165k       warm <5m', 'older           150k      165k       cold'],
     ],
     [
       '[Success] When: a label past 15 characters ; Should: cut it to 15',
@@ -196,9 +240,9 @@ describe('agentRows', () => {
       four,
       [
         'agents          context   began at   cache',
-        'second          150k      165k       warm 4m',
-        'fourth          150k      165k       warm 4m',
-        'third           150k      165k       warm 4m',
+        'second          150k      165k       warm <5m',
+        'fourth          150k      165k       warm <5m',
+        'third           150k      165k       warm <5m',
       ],
     ],
   ] as const) {

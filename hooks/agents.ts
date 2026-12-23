@@ -2,9 +2,10 @@ import type { AgentInfo, AgentRequest } from 'claude-code'
 
 import type { Implementer, Implementers } from '../types'
 import type { Span } from './band'
-import { duration } from './forecast'
 
 const SHOWN = 3
+
+const MINUTE = 60_000
 
 const HEADER = ['agents', 'context', 'began at', 'cache']
 
@@ -33,58 +34,61 @@ export const refresh = (prev: Implementer, info: AgentInfo, now: number): Implem
   reportedAt: now,
 })
 
-const isWarm = (deadline: number | null, now: number): deadline is number => (deadline ?? now) > now
+const isWarm = (deadline: number | null, now: number): boolean => (deadline ?? now) > now
 
 const thousands = (tokens: number): string => `${Math.round(tokens / 1000)}k`
 
-/** The two-line resume note of one idle implementer. */
+/** The one-line resume verdict on one idle implementer. */
 export const noteOf = (one: Implementer, now: number, at: (ms: number) => string): string => {
   const deadline = deadlineOf(one)
+  const name = `${one.label} (${one.id.slice(0, 7)})`
+  const context = `${thousands(one.context)} context`
   const began = thousands(one.began)
   const isUnder = one.context <= one.began
-  const head = `headroom: ${one.label} (${one.id.slice(0, 7)}) is idle at ${thousands(one.context)} context; it began editing at ${began}.`
 
-  if (!isWarm(deadline, now)) {
-    const cache = deadline === null ? 'Its cache is cold.' : `Its cache went cold at ${at(deadline)}.`
-    const advice = isUnder
-      ? `Resuming it still costs no more than a fresh agent while it stays under ${began}.`
-      : `A fresh agent costs less: this one is past the ${began} it needed to start editing.`
-
-    return `${head} ${cache}\n${advice}`
+  if (deadline === null || !isWarm(deadline, now)) {
+    return isUnder
+      ? `headroom: resume ${name}: no dearer than a fresh agent (${context}, under the ${began} it began editing at; cache cold).`
+      : `headroom: start a fresh agent instead of resuming ${name}: cheaper (${context}, past the ${began} it began editing at; cache cold).`
   }
 
-  const time = at(deadline)
-  const advice = isUnder
-    ? `Resume before ${time}: it re-reads from cache. After that, resuming still costs no more than a fresh agent while it stays under ${began}.`
-    : `Resume before ${time} only. After that, a fresh agent costs less: this one is past the ${began} it needed to start editing.`
-
-  return `${head} Its cache stays warm until ${time}.\n${advice}`
+  return isUnder
+    ? `headroom: resume ${name}: cheaper than a fresh agent (${context}, under the ${began} it began editing at; cache warm until ${at(deadline)}).`
+    : `headroom: resume ${name} before ${at(deadline)} only: after that a fresh agent is cheaper (${context}, past the ${began} it began editing at).`
 }
 
-const recent = (all: Implementers): Implementer[] =>
+/** The time left on a warm deadline as an upper bound in whole minutes, `<Nm`; null when not warm. */
+export const boundOf = (deadline: number | null, now: number): string | null => {
+  const left = (deadline ?? now) - now
+
+  return left > 0 ? `<${Math.floor(left / MINUTE) + 1}m` : null
+}
+
+const newestFirst = (all: Implementers): Implementer[] =>
   Object.values(all)
     .filter((one): one is Implementer => one !== undefined)
     .sort((a, b) => b.reportedAt - a.reportedAt)
-    .slice(0, SHOWN)
 
-/** The notes of the three most recently reported implementers, newest first; empty with none. */
+/** The resume lines of the given idle implementers: the most recently reported always, each older one only while its cache is warm, newest first, at most three; empty with none. */
 export const notesOf = (all: Implementers, now: number, at: (ms: number) => string): string =>
-  recent(all)
+  newestFirst(all)
+    .filter((one, i) => i === 0 || isWarm(deadlineOf(one), now))
+    .slice(0, SHOWN)
     .map(one => noteOf(one, now, at))
     .join('\n')
 
 const cells = (texts: string[]): string[] => texts.map((text, i) => text.padEnd(WIDTHS[i] ?? 0))
 
 const cacheOf = (one: Implementer, now: number): string => {
-  const deadline = deadlineOf(one)
+  const bound = boundOf(deadlineOf(one), now)
 
-  return isWarm(deadline, now) ? `warm ${duration(deadline - now)}` : 'cold'
+  return bound === null ? 'cold' : `warm ${bound}`
 }
 
-/** The full-view rows: a header, then one row per implementer in the notes' order. */
+/** The full-view rows: a header, then the three most recently reported implementers, warm or cold, newest first. */
 export const agentRows = (all: Implementers, now: number): Span[][] => [
   cells(HEADER).map(text => ({ text, color: 'subtle' })),
-  ...recent(all).map(one =>
-    cells([one.label.slice(0, 15), thousands(one.context), thousands(one.began), cacheOf(one, now)]).map(text => ({ text })),
-  ),
+  ...newestFirst(all)
+    .slice(0, SHOWN)
+    .map(one => cells([one.label.slice(0, 15), thousands(one.context), thousands(one.began), cacheOf(one, now)]).map(text => ({ text }))),
 ]
