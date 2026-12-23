@@ -84,17 +84,30 @@ const readingOf = (usage: Pick<SessionUsage, 'context' | 'rateLimits'>): Reading
   rateLimits: [...usage.rateLimits],
 })
 
-const loadSamples = async ($: EngineInterface): Promise<Samples> => {
-  const value = await $.store.get(SAMPLES_KEY)
+const isForecasts = (value: unknown): value is Forecasts =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(isForecast)
+
+const loadStored = async <T,>(
+  $: EngineInterface,
+  key: string,
+  isValid: (value: unknown) => value is T,
+  name: string,
+  verb: 'is' | 'are',
+): Promise<T | undefined> => {
+  const value = await $.store.get(key).catch((error: unknown) => {
+    $.ui.log(`headroom: its stored ${name} could not be read: ${String(error)}`, { to: 'debug' })
+
+    return undefined
+  })
 
   if (value === undefined) {
-    return {}
+    return undefined
   }
 
-  if (!isSamples(value)) {
-    $.ui.log(`headroom: its stored burst samples are unreadable: ${JSON.stringify(value)}`, { to: 'debug' })
+  if (!isValid(value)) {
+    $.ui.log(`headroom: its stored ${name} ${verb} unreadable: ${JSON.stringify(value)}`, { to: 'debug' })
 
-    return {}
+    return undefined
   }
 
   return value
@@ -105,24 +118,6 @@ const usageLine = (kind: string, rate: number, tuning: Tuning): string =>
 
 const contextLine = (rise: number, count: number): string =>
   `headroom: context burst, up ${rise}% in the last ${count} tool call${count === 1 ? '' : 's'}`
-
-const loadForecasts = async ($: EngineInterface): Promise<Forecasts> => {
-  const value = await $.store.get(STORE_KEY)
-
-  if (value === undefined) {
-    return {}
-  }
-
-  const entries = typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.entries(value) : null
-
-  if (entries === null || !entries.every(([, one]) => isForecast(one))) {
-    $.ui.log(`headroom: its stored forecast is unreadable: ${JSON.stringify(value)}`, { to: 'debug' })
-
-    return {}
-  }
-
-  return Object.fromEntries(entries)
-}
 
 let timer: { cancel: () => void } | null = null
 
@@ -492,36 +487,22 @@ export const register: Register = (on, options) => {
   let asking: { epoch: number; answer: Promise<Grant | null> } | null = null
 
   on('session.start', async ($, e, next) => {
-    const stored = await loadForecasts($).catch((error: unknown) => {
-      $.ui.log(`headroom: its stored forecast could not be read: ${String(error)}`, { to: 'debug' })
-
-      return {}
-    })
+    const stored = (await loadStored($, STORE_KEY, isForecasts, 'forecast', 'is')) ?? {}
 
     await update($, forecast, () => stored)
 
-    const kept = await loadSamples($).catch((error: unknown) => {
-      $.ui.log(`headroom: its stored burst samples could not be read: ${String(error)}`, { to: 'debug' })
-
-      return {}
-    })
+    const kept = (await loadStored($, SAMPLES_KEY, isSamples, 'burst samples', 'are')) ?? {}
 
     await update($, samples, () => kept)
 
-    const state = await $.store.get(KEPT_KEY).catch((error: unknown) => {
-      $.ui.log(`headroom: its stored burst state could not be read: ${String(error)}`, { to: 'debug' })
+    const state = await loadStored($, KEPT_KEY, isKept, 'burst state', 'is')
 
-      return undefined
-    })
+    if (state !== undefined) {
+      const restored = keepOf(state.latches, state.held)
 
-    if (isKept(state)) {
-      const kept = keepOf(state.latches, state.held)
-
-      saved = JSON.stringify(kept)
-      await update($, latches, () => kept.latches)
-      await update($, held, () => kept.held)
-    } else if (state !== undefined) {
-      $.ui.log(`headroom: its stored burst state is unreadable: ${JSON.stringify(state)}`, { to: 'debug' })
+      saved = JSON.stringify(restored)
+      await update($, latches, () => restored.latches)
+      await update($, held, () => restored.held)
     }
 
     const isFull = await $.store.get('details').catch((error: unknown) => {

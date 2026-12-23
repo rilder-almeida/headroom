@@ -1315,6 +1315,69 @@ test('a broken stored forecast is ignored and logged', async ($, on) => {
   expect(logs.some(line => line.includes('stored forecast is unreadable'))).toBe(true)
 })
 
+test('[Success] When: the stored burst samples are not samples ; Should: log them as unreadable and start empty', async ($, on) => {
+  const logs: string[] = []
+  mock.clock(on, { now: NOW })
+  usage(on, 10, [])
+  mock.store(on, { samples: 'x' })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'headroom' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  expect(logs).toContain('headroom: its stored burst samples are unreadable: "x"')
+})
+
+test('[Success] When: a stored value cannot be read at start ; Should: log it and start from the default', async ($, on) => {
+  const logs: string[] = []
+  const failing = { key: '' }
+
+  mock.clock(on, { now: NOW })
+  usage(on, 10, [])
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('store.get', (_, e) => {
+    if (e.key === failing.key) {
+      throw new Error('disk')
+    }
+
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'headroom' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  for (const row of [
+    {
+      name: '[Success] When: the stored forecast cannot be read ; Should: log it as unreadable by the store',
+      key: 'forecast',
+      log: 'headroom: its stored forecast could not be read: HooksError: no implementation for store.get',
+    },
+    {
+      name: '[Success] When: the stored burst samples cannot be read ; Should: log it as unreadable by the store',
+      key: 'samples',
+      log: 'headroom: its stored burst samples could not be read: HooksError: no implementation for store.get',
+    },
+    {
+      name: '[Success] When: the stored burst state cannot be read ; Should: log it as unreadable by the store',
+      key: 'burst',
+      log: 'headroom: its stored burst state could not be read: HooksError: no implementation for store.get',
+    },
+  ] satisfies { name: string; key: string; log: string }[]) {
+    failing.key = row.key
+    logs.length = 0
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+    expect(logs, row.name).toContain(row.log)
+  }
+})
+
 test('an empty stored forecast is not reported as unreadable', async ($, on) => {
   const logs: string[] = []
   mock.clock(on, { now: NOW })
