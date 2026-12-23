@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentStatus, EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { Active, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
+import type { Active, Armed, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
 import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full } from './band'
 import type { BandInput, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
-import { isForecast, runOut, step } from './forecast'
+import { isForecast, isSameReset, runOut, step } from './forecast'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -30,7 +30,7 @@ const NOTHING: Active = { context: null, pace: null }
 
 const levels = atom({ plugin: 'headroom', key: 'levels' } as const, NOTHING, { shape: 'levels-2' })
 const pending = atom({ plugin: 'headroom', key: 'pending' } as const, null)
-const armedFor = atom({ plugin: 'headroom', key: 'armedFor' } as const, null as string | null)
+const armedFor = atom({ plugin: 'headroom', key: 'armedFor' } as const, null as Armed | null, { shape: 'armed-2' })
 const grant = atom({ plugin: 'headroom', key: 'grant' } as const, 'pending' as Grant, { shape: 'grant-2' })
 const reading = atom({ plugin: 'headroom', key: 'reading' } as const, null as Reading | null)
 const forecast = atom({ plugin: 'headroom', key: 'forecast' } as const, {} as Forecasts)
@@ -180,21 +180,33 @@ const loadForecasts = async ($: EngineInterface): Promise<Forecasts> => {
 
 let timer: { cancel: () => void } | null = null
 
+const isSameAs = (armed: Armed | null, resetsAt: string | undefined, config: Ladders): boolean =>
+  armed !== null && resetsAt !== undefined && isSameReset(Date.parse(armed.resetsAt), Date.parse(resetsAt), config.tuning)
+
 const wake = async ($: EngineInterface, config: Ladders) => {
   timer = null
-  await update($, armedFor, () => null)
+  const armed = await read($, armedFor)
 
+  await update($, armedFor, () => null)
   const usage = await $.session.usage()
+  const hot = usage.rateLimits.find(limit => limit.kind === 'five_hour')
+
+  if (hot?.resetsAt !== undefined && isSameAs(armed, hot.resetsAt, config) && Date.parse(hot.resetsAt) > (await $.clock.now())) {
+    await arm($, config, hot.resetsAt, hot.percentUsed)
+
+    return
+  }
+
   const fresh = report(usage, await bandOf($, config, readingOf(usage)))
 
   await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
 }
 
-const arm = async ($: EngineInterface, config: Ladders, resetsAt: string) => {
+const arm = async ($: EngineInterface, config: Ladders, resetsAt: string, used: number) => {
   const wait = Date.parse(resetsAt) + config.tuning.wakeDelay - (await $.clock.now())
 
   timer?.cancel()
-  await update($, armedFor, () => resetsAt)
+  await update($, armedFor, () => ({ resetsAt, used }))
   timer = $.clock.after(Math.max(0, wait), () => {
     wake($, config).catch((error: unknown) => {
       $.ui.log(`headroom: wake failed: ${String(error)}`, { to: 'debug' })
@@ -214,7 +226,12 @@ const load = async ($: EngineInterface): Promise<Live> => {
 }
 
 const current = ($: EngineInterface) => {
-  loading ??= load($)
+  loading ??= load($).catch((error: unknown) => {
+    loading = null
+    $.ui.log(`headroom: its stored levels could not load: ${String(error)}`, { to: 'debug' })
+
+    throw error
+  })
 
   return loading
 }
@@ -235,11 +252,11 @@ const isGating = ($: EngineInterface, state: Live | null): boolean => {
 const answerOf = (answer: string): Grant | null =>
   answer === 'Continue' ? 'granted' : answer === 'Block' ? 'blocked' : null
 
-const measure = async (
+const measureNow = async (
   $: EngineInterface,
   config: Ladders,
   e: Pick<SessionUsage, 'context' | 'rateLimits'>,
-  isToolCall = false,
+  isToolCall: boolean,
 ) => {
   const now = await $.clock.now()
   const previous = await read($, held)
@@ -269,9 +286,9 @@ const measure = async (
     hot?.resetsAt !== undefined &&
     hotReset > now &&
     hot.percentUsed >= config.wakeAt &&
-    (await read($, armedFor)) !== hot.resetsAt
+    !isSameAs(await read($, armedFor), hot.resetsAt, config)
   ) {
-    await arm($, config, hot.resetsAt)
+    await arm($, config, hot.resetsAt, hot.percentUsed)
   }
 
   const kept = await read($, forecast)
@@ -381,6 +398,21 @@ const measure = async (
         $.ui.log(`headroom: the burst state could not be stored: ${String(error)}`, { to: 'debug' })
       })
   }
+}
+
+let queue: Promise<unknown> = Promise.resolve()
+
+const measure = (
+  $: EngineInterface,
+  config: Ladders,
+  e: Pick<SessionUsage, 'context' | 'rateLimits'>,
+  isToolCall = false,
+) => {
+  const run = queue.then(() => measureNow($, config, e, isToolCall))
+
+  queue = run.catch(() => undefined)
+
+  return run
 }
 
 const begin = async ($: EngineInterface, id: string) => {
@@ -559,17 +591,20 @@ export const register: Register = (on, options) => {
 
     if (armed !== null) {
       const now = await $.clock.now()
-      const hot = (await $.session.usage()).rateLimits.find(
-        limit => limit.kind === 'five_hour' && limit.resetsAt === armed,
+      const limits = await $.session.usage().then(
+        usage => usage.rateLimits,
+        (error: unknown) => {
+          $.ui.log(`headroom: the usage read at session start failed: ${String(error)}`, { to: 'debug' })
+
+          return []
+        },
       )
-      const isStillDue =
-        config.wakeAt > 0 &&
-        hot !== undefined &&
-        hot.percentUsed >= config.wakeAt &&
-        Date.parse(armed) > now
+      const hot = limits.find(limit => limit.kind === 'five_hour' && isSameAs(armed, limit.resetsAt, config))
+      const latest = Math.max(Date.parse(armed.resetsAt), Date.parse(hot?.resetsAt ?? armed.resetsAt))
+      const isStillDue = config.wakeAt > 0 && armed.used >= config.wakeAt && latest + config.tuning.wakeDelay > now
 
       if (isStillDue) {
-        await arm($, config, armed)
+        await arm($, config, armed.resetsAt, armed.used)
       } else {
         await update($, armedFor, () => null)
       }

@@ -76,16 +76,16 @@
 ## Configuration
 
 - Open `/config` and find the headroom rows, or run `claude plugin configure headroom`.
-- `<number>_<level>_at`: the threshold, a number. Keys: `context_warm_at`, `context_hot_at`, `context_full_at`, `pace_warm_at`, `pace_hot_at`, `pace_over_at`.
+- `<number>_<level>_at`: the threshold, a number. A context threshold is 1 to 100. A pace threshold is at least 1. Keys: `context_warm_at`, `context_hot_at`, `context_full_at`, `pace_warm_at`, `pace_hot_at`, `pace_over_at`.
 - `<number>_<level>_action`: one of `none`, `alert`, `ask`, `block`. Keys: `context_warm_action`, `context_hot_action`, `context_full_action`, `pace_warm_action`, `pace_hot_action`, `pace_over_action`.
 - The thresholds of one number must go up from level to level. Otherwise headroom does not load and names the fields.
-- Bursts: `burst_factor` (3), `burst_release_factor` (2, not above `burst_factor`), `burst_5h_minutes` (20), `burst_7d_hours` (3), `burst_context_calls` (5, whole number), `burst_context_points` (10), `burst_context_release_points` (5, not above `burst_context_points`), `burst_symbol` (`󰈸`).
+- Bursts: `burst_factor` (3), `burst_release_factor` (2, above 0 and not above `burst_factor`), `burst_5h_minutes` (20), `burst_7d_hours` (3), `burst_context_calls` (5, whole number), `burst_context_points` (10), `burst_context_release_points` (5, not above `burst_context_points`), `burst_symbol` (`󰈸`).
 - Margins, in points: `pace_5h_margin` (10), `pace_7d_margin` (5), `context_margin` (0).
 - Forecast: `forecast_5h_half_life_minutes` (60), `forecast_7d_half_life_hours` (24).
 - Other: `pace_warmup_percent` (10, below 100), `reset_jitter_minutes` (5), `wake_delay_seconds` (60).
 - A value out of range stops headroom from loading, and names the field.
 - `agents_note` (default `true`): the resume note, the `⟲` segment and the full-view block. Off: none of them; headroom still records implementers.
-- `wake_at` (default 75): when the 5-hour window passes this percent, headroom sends a prompt with a fresh reading at the window's reset. `0` turns it off.
+- `wake_at` (default 75): when the 5-hour window passes this percent, headroom sends a prompt with a fresh reading at the window's reset. `0` turns it off. The range is 0 to 100.
 
 ## Upgrade from 0.x
 

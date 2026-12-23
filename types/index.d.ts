@@ -69,6 +69,9 @@ export type Grant = 'pending' | 'granted' | 'blocked'
 /** A subagent that edited a file: its label, its context in tokens when it began editing and at its last report, its last request time and cache lifetime in milliseconds, when it last reported, and when it last called a tool (0 before any call is stamped). */
 export type Implementer = { id: string; label: string; began: number; context: number; lastAt: number | null; ttlMs: number; reportedAt: number; calledAt: number }
 
+/** The 5h reset the wake timer is armed for, and the five_hour use when it armed. */
+export type Armed = { resetsAt: string; used: number }
+
 /** Each implementer, by agent id. */
 export type Implementers = Partial<Record<string, Implementer>>
 
@@ -78,7 +81,7 @@ declare module 'claude-code' {
       levels: Shaped<Active>
       pending: string | null
       grant: Shaped<Grant>
-      armedFor: string | null
+      armedFor: Shaped<Armed | null>
       reading: Reading | null
       forecast: Forecasts
       details: boolean

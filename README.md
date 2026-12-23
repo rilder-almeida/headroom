@@ -340,7 +340,7 @@ When the 5-hour window passes `wake_at` (75% by default), headroom sets a timer 
 
 Open `/config` and find the headroom rows. Each level has two fields:
 
-- `<number>_<level>_at`: the threshold, for example `context_full_at`.
+- `<number>_<level>_at`: the threshold, for example `context_full_at`. A context threshold is 1 to 100. A pace threshold is at least 1.
 - `<number>_<level>_action`: one of `none`, `alert`, `ask` or `block`, for example `pace_hot_action`.
 
 The thresholds of one number must go up from level to level. If they do not, headroom does not load and names the fields.
@@ -350,7 +350,7 @@ The other fields tune the bursts, the margins, the forecast, the reset timer and
 | Key | Default | What it sets |
 |---|---|---|
 | `burst_factor` | 3 | How many times the sustainable rate lights a usage burst. |
-| `burst_release_factor` | 2 | Below how many times the sustainable rate a usage burst starts to go out. Not above `burst_factor`. |
+| `burst_release_factor` | 2 | Below how many times the sustainable rate a usage burst starts to go out. Above 0, and not above `burst_factor`. |
 | `burst_5h_minutes` | 20 | The lookback of the 5-hour burst. |
 | `burst_7d_hours` | 3 | The lookback of the 7-day burst. |
 | `burst_context_calls` | 5 | The tool calls the context burst looks back over. A whole number. |
@@ -363,7 +363,7 @@ The other fields tune the bursts, the margins, the forecast, the reset timer and
 | `pace_warmup_percent` | 10 | The start of a window, in percent, with no pace. Below 100. |
 | `reset_jitter_minutes` | 5 | How far apart two reset times can be and still name the same window. |
 | `wake_delay_seconds` | 60 | How long after the 5-hour reset the reset timer wakes the session. |
-| `wake_at` | 75 | See [Reset timer](#reset-timer). |
+| `wake_at` | 75 | 0 to 100. 0 turns the timer off. See [Reset timer](#reset-timer). |
 | `agents_note` | `true` | Whether headroom adds the resume note to subagent reports and shows idle implementers on the band. See [Subagents](#subagents). |
 
 If a value is out of range, headroom does not load and names the field.

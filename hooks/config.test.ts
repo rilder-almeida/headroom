@@ -101,15 +101,60 @@ test('tuning values override defaults in their units', () => {
   })
 })
 
-test('out-of-range tuning refuses', () => {
-  for (const [options, message] of [
-    [{ burst_factor: 0.5 }, /burst_factor \(0\.5\) must be at least 1/],
-    [{ burst_context_calls: 2.5 }, /burst_context_calls \(2\.5\) must be a whole number at least 1/],
-    [{ reset_jitter_minutes: -1 }, /reset_jitter_minutes \(-1\) must be at least 0/],
-    [{ pace_warmup_percent: 100 }, /pace_warmup_percent \(100\) must be below 100/],
-    [{ burst_release_factor: 4 }, /burst_release_factor \(4\) must not exceed burst_factor \(3\)/],
-    [{ burst_context_release_points: 11 }, /burst_context_release_points \(11\) must not exceed burst_context_points \(10\)/],
-  ] as const) {
-    expect(() => ladders(options)).toThrow(message)
+test('[Fail] When: a tuning value is out of range ; Should: refuse and name the field', () => {
+  for (const { name, options, message } of [
+    { name: '[Fail] When: burst_factor is 0.5 ; Should: refuse and name the field', options: { burst_factor: 0.5 }, message: /burst_factor \(0\.5\) must be at least 1/ },
+    { name: '[Fail] When: burst_context_calls is 2.5 ; Should: refuse and name the field', options: { burst_context_calls: 2.5 }, message: /burst_context_calls \(2\.5\) must be a whole number at least 1/ },
+    { name: '[Fail] When: reset_jitter_minutes is -1 ; Should: refuse and name the field', options: { reset_jitter_minutes: -1 }, message: /reset_jitter_minutes \(-1\) must be at least 0/ },
+    { name: '[Fail] When: pace_warmup_percent is 100 ; Should: refuse and name the field', options: { pace_warmup_percent: 100 }, message: /pace_warmup_percent \(100\) must be below 100/ },
+    { name: '[Fail] When: burst_release_factor exceeds burst_factor ; Should: refuse and name the field', options: { burst_release_factor: 4 }, message: /burst_release_factor \(4\) must not exceed burst_factor \(3\)/ },
+    { name: '[Fail] When: burst_context_release_points exceeds burst_context_points ; Should: refuse and name the field', options: { burst_context_release_points: 11 }, message: /burst_context_release_points \(11\) must not exceed burst_context_points \(10\)/ },
+  ]) {
+    expect(() => ladders(options), name).toThrow(message)
   }
+})
+
+test('[Fail] When: a threshold or wake_at is out of range ; Should: refuse and name the field', () => {
+  for (const { name, options, message } of [
+    { name: '[Fail] When: context_warm_at is 0 ; Should: refuse and name the field', options: { context_warm_at: 0 }, message: /context_warm_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: context_full_at is 101 ; Should: refuse and name the field', options: { context_full_at: 101 }, message: /context_full_at \(101\) must be at most 100/ },
+    { name: '[Fail] When: context_warm_at is -1 below a lowered context_hot_at ; Should: refuse and name the field', options: { context_hot_at: 0, context_warm_at: -1 }, message: /context_warm_at \(-1\) must be at least 1/ },
+    { name: '[Fail] When: pace_warm_at is 0 ; Should: refuse and name the field', options: { pace_warm_at: 0 }, message: /pace_warm_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: wake_at is -1 ; Should: refuse and name the field', options: { wake_at: -1 }, message: /wake_at \(-1\) must be at least 0/ },
+    { name: '[Fail] When: wake_at is 101 ; Should: refuse and name the field', options: { wake_at: 101 }, message: /wake_at \(101\) must be at most 100/ },
+    { name: '[Fail] When: context_hot_at is 0 ; Should: refuse and name the field', options: { context_hot_at: 0 }, message: /context_hot_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: context_hot_at is 101 ; Should: refuse and name the field', options: { context_hot_at: 101 }, message: /context_hot_at \(101\) must be at most 100/ },
+    { name: '[Fail] When: context_warm_at is 101 ; Should: refuse and name the field', options: { context_warm_at: 101 }, message: /context_warm_at \(101\) must be at most 100/ },
+    { name: '[Fail] When: context_full_at is 0 ; Should: refuse and name the field', options: { context_full_at: 0 }, message: /context_full_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: pace_hot_at is 0 ; Should: refuse and name the field', options: { pace_hot_at: 0 }, message: /pace_hot_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: pace_over_at is 0 ; Should: refuse and name the field', options: { pace_over_at: 0 }, message: /pace_over_at \(0\) must be at least 1/ },
+    { name: '[Fail] When: burst_release_factor is 0 ; Should: refuse and name the field', options: { burst_release_factor: 0 }, message: /burst_release_factor \(0\) must be above 0/ },
+    { name: '[Fail] When: burst_release_factor is -1 ; Should: refuse and name the field', options: { burst_release_factor: -1 }, message: /burst_release_factor \(-1\) must be above 0/ },
+  ]) {
+    expect(() => ladders(options), name).toThrow(message)
+  }
+})
+
+test('[Success] When: context_warm_at is 1 ; Should: load it', () => {
+  expect(ladders({ context_warm_at: 1 }).context[0]?.at).toBe(1)
+})
+
+test('[Success] When: context_full_at is 100 ; Should: load it', () => {
+  expect(ladders({ context_full_at: 100 }).context[2]?.at).toBe(100)
+})
+
+test('[Success] When: pace_over_at is 10000 ; Should: load it', () => {
+  expect(ladders({ pace_over_at: 10_000 }).pace[2]?.at).toBe(10_000)
+})
+
+test('[Success] When: wake_at is 0 ; Should: load it', () => {
+  expect(ladders({ wake_at: 0 }).wakeAt).toBe(0)
+})
+
+test('[Success] When: wake_at is 100 ; Should: load it', () => {
+  expect(ladders({ wake_at: 100 }).wakeAt).toBe(100)
+})
+
+test('[Success] When: burst_release_factor is 0.001 ; Should: load it', () => {
+  expect(ladders({ burst_release_factor: 0.001 }).tuning.releaseFactor).toBe(0.001)
 })
