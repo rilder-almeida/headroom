@@ -436,8 +436,11 @@ const leftOf = async ($: EngineInterface, config: Ladders): Promise<number | nul
 
 const track = async ($: EngineInterface, config: Ladders, mine = generation): Promise<void> => {
   const left = await leftOf($, config).catch((error: unknown) => {
-    ticking?.cancel()
-    ticking = null
+    if (mine === generation) {
+      ticking?.cancel()
+      ticking = null
+    }
+
     throw error
   })
 

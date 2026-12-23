@@ -1400,6 +1400,7 @@ describe('the resume note', () => {
 
 type TickStep =
   | { endAfter: { event: 'state.get' | 'state.set'; key: string; times: number } }
+  | { restartAt: { key: string; times: number } }
   | { list: AgentInfo[] }
   | { edit: string }
   | { call: string }
@@ -1528,6 +1529,24 @@ describe('the resume segment over time', () => {
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
     },
     {
+      name: '[Fail] When: a read from before a session restart fails ; Should: log it and keep the timer of the new session',
+      options: {},
+      steps: [
+        { list: [agent(A, 'impl-a', LEFT_3M12)] },
+        { edit: A },
+        { report: A },
+        { restartAt: { key: 'implementers', times: 2 } },
+        { report: A },
+        { advance: 0 },
+        { count: true },
+        { advance: 12_001 },
+        { look: true },
+      ],
+      segments: ['⟲ <3m'],
+      draws: 1,
+      fail: { logs: ['headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down'] },
+    },
+    {
       name: '[Fail] When: the stamp write fails ; Should: log it, run the call and keep the segment',
       options: {},
       steps: [
@@ -1625,7 +1644,21 @@ describe('the resume segment over time', () => {
 
         return result
       })
+      const restarting: { at: { key: string; times: number } | null } = { at: null }
+
       on('state.get', async (_, e, next) => {
+        if (restarting.at !== null && restarting.at.key === e.key) {
+          restarting.at = { ...restarting.at, times: restarting.at.times - 1 }
+
+          if (restarting.at.times === 0) {
+            restarting.at = null
+            await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } })
+            await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+            return { deny: `${e.key} down` }
+          }
+        }
+
         if (refused.some(one => one.event === 'state.get' && one.key === e.key)) {
           return { deny: `${e.key} down` }
         }
@@ -1650,7 +1683,9 @@ describe('the resume segment over time', () => {
       await start(on, $)
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
       for (const [i, step] of row.steps.entries()) {
-        if ('endAfter' in step) {
+        if ('restartAt' in step) {
+          restarting.at = step.restartAt
+        } else if ('endAfter' in step) {
           ending.at = step.endAfter
         } else if ('list' in step) {
           listed.now = step.list
