@@ -34,19 +34,17 @@ export const refresh = (prev: Implementer, info: AgentInfo, now: number): Implem
   reportedAt: now,
 })
 
-const isWarm = (deadline: number | null, now: number): boolean => (deadline ?? now) > now
-
 const thousands = (tokens: number): string => `${Math.round(tokens / 1000)}k`
 
 /** The one-line resume verdict on one idle implementer. */
 export const noteOf = (one: Implementer, now: number, at: (ms: number) => string): string => {
-  const deadline = deadlineOf(one)
+  const deadline = deadlineOf(one) ?? now
   const name = `${one.label} (${one.id.slice(0, 7)})`
   const context = `${thousands(one.context)} context`
   const began = thousands(one.began)
   const isUnder = one.context <= one.began
 
-  if (deadline === null || !isWarm(deadline, now)) {
+  if (deadline <= now) {
     return isUnder
       ? `headroom: resume ${name}: no dearer than a fresh agent (${context}, under the ${began} it began editing at; cache cold).`
       : `headroom: start a fresh agent instead of resuming ${name}: cheaper (${context}, past the ${began} it began editing at; cache cold).`
@@ -72,7 +70,7 @@ const newestFirst = (all: Implementers): Implementer[] =>
 /** The resume lines of the given idle implementers: the most recently reported always, each older one only while its cache is warm, newest first, at most three; empty with none. */
 export const notesOf = (all: Implementers, now: number, at: (ms: number) => string): string =>
   newestFirst(all)
-    .filter((one, i) => i === 0 || isWarm(deadlineOf(one), now))
+    .filter((one, i) => i === 0 || boundOf(deadlineOf(one), now) !== null)
     .slice(0, SHOWN)
     .map(one => noteOf(one, now, at))
     .join('\n')

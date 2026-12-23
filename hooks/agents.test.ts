@@ -198,6 +198,16 @@ describe('notesOf', () => {
       { a: four.b, b: cold('older', NOW - 2 * MIN), c: four.c },
       ['second', 'third'],
     ],
+    [
+      '[Success] When: the cold newest is listed last ; Should: still give it, first',
+      { a: four.b, b: cold('newest', NOW) },
+      ['newest', 'second'],
+    ],
+    [
+      '[Success] When: an older one has no request ; Should: leave it out',
+      { a: four.b, b: one(150_000, null, { id: 'norequest00', label: 'norequest', reportedAt: NOW - 2 * MIN }) },
+      ['second'],
+    ],
     ['[Success] When: only the newest, cold ; Should: give it', { a: cold('newest', NOW) }, ['newest']],
     ['[Success] When: no implementers ; Should: give no note', {}, []],
     ['[Success] When: an id with no entry ; Should: skip it', { a: undefined, b: one(150_000, null) }, ['fix-r3']],
