@@ -339,12 +339,13 @@ When the 5-hour window passes `wake_at` (75% by default), headroom sets a timer 
 
 ## The shared state file
 
-Every open headroom session keeps one file current: `$CLAUDE_CONFIG_DIR/headroom/headroom.json`, or else `~/.claude/headroom/headroom.json`. The home folder comes from `HOME`, or else `USERPROFILE`. The file holds the rate-limit windows, one entry per open session, and the last completed windows. A session writes in four cases:
+Every open headroom session keeps one file current: `$CLAUDE_CONFIG_DIR/headroom/headroom.json`, or else `~/.claude/headroom/headroom.json`. The home folder comes from `HOME`, or else `USERPROFILE`. The file holds the rate-limit windows, one entry per open session, and the last completed windows. A session writes in these cases:
 
 - a window moves one whole point
 - a level or a burst changes
 - the session state changes
 - one minute passes
+- the session ends, and its entry goes
 
 It never writes on every tool call.
 
