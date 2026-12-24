@@ -2838,9 +2838,9 @@ test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entr
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
 })
 
-test('[Success] When: the record of an entry cannot be read ; Should: remove that entry on the beat', async ($, on) => {
+test('[Success] When: the record of an entry cannot be read ; Should: remove that entry on the beat and log why', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   record(files, 9002, 'kept')
   seed(files, { ghost: entry(1000, { pid: 9001 }), kept: entry(1000, { pid: 9002 }) })
@@ -2848,6 +2848,7 @@ test('[Success] When: the record of an entry cannot be read ; Should: remove tha
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['kept', 'sess-1'])
+  expect(logs.filter(line => line.startsWith('headroom: the shared file drops ghost'))).toHaveLength(1)
 })
 
 test('[Success] When: a record names another session ; Should: remove that entry on the beat', async ($, on) => {
