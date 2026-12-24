@@ -2918,14 +2918,65 @@ test('[Fail] When: the disk refuses every write ; Should: answer every hook as b
   expect(files[PUBLISHED_FILE]).toBeUndefined()
 })
 
-test('[Success] When: no measure has run ; Should: touch no file and start no heartbeat', async ($, on) => {
+test('[Success] When: no measure has run ; Should: touch and read no file before the first beat, then write the entry', async ($, on) => {
   const files: Files = {}
   const { clock, counted, logs } = await sharing($, on, files)
 
+  await clock.advance(MINUTE - 1)
+
+  expect([counted.writes, counted.reads, logs]).toEqual([0, 0, []])
+
+  await clock.advance(1)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+})
+
+test('[Success] When: an idle session runs with no measure ; Should: have its entry after 60 s', async ($, on) => {
+  const files: Files = {}
+  const { clock } = await sharing($, on, files)
+
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+})
+
+test('[Success] When: the session is resumed under a new id ; Should: keep the heartbeat and write the new id at the next beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await end('resume')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
+})
+
+test('[Success] When: session.start runs a second time ; Should: keep one heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted } = await sharing($, on, files)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(MINUTE)
+
+  expect(counted.writes).toBe(1)
+})
+
+test('[Success] When: an idle session ends for another reason ; Should: stop the heartbeat it started at start', async ($, on) => {
+  const files: Files = {}
+  const { end, clock, counted } = await sharing($, on, files)
+
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+
+  await end('other')
+  const after = counted.writes
+
   await clock.advance(5 * MINUTE)
 
-  expect(counted.writes).toBe(0)
-  expect(logs).toEqual([])
+  expect(counted.writes).toBe(after)
 })
 
 test('[Success] When: the first session of the process writes ; Should: take the startedAt of the record', async ($, on) => {

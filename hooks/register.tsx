@@ -507,6 +507,10 @@ const shareNow = async (
     config.tuning,
   )
 
+  heartbeat($, config)
+}
+
+const heartbeat = ($: EngineInterface, config: Ladders): void => {
   beating ??= $.clock.every(MINUTE, () => {
     enqueue(async () => {
       const latest = await $.session.usage()
@@ -737,6 +741,7 @@ export const register: Register = (on, options) => {
     await track($, config).catch((error: unknown) => {
       $.ui.log(`headroom: the band redraw could not be armed: ${String(error)}`, { to: 'debug' })
     })
+    heartbeat($, config)
 
     return next(e)
   })
@@ -750,7 +755,9 @@ export const register: Register = (on, options) => {
       timer?.cancel()
       timer = null
       await update($, armedFor, () => null)
-    } else {
+    }
+
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
       beating?.cancel()
       beating = null
     }
