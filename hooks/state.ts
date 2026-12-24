@@ -1,3 +1,6 @@
+import type { Tuning } from '../types'
+import { isSameReset } from './forecast'
+
 /** A window kind the shared file carries. */
 export type Kind = 'five_hour' | 'seven_day'
 
@@ -58,6 +61,101 @@ export type PathEnv = { configDir?: string; home?: string; userProfile?: string 
 const KINDS: readonly Kind[] = ['five_hour', 'seven_day']
 const STATES: readonly string[] = ['busy', 'waiting', 'idle']
 const HISTORY_LIMIT = 4
+
+/** One session's change: its entry (null removes it), the windows it read and when, and whether it is the heartbeat. */
+export type Change = {
+  id: string
+  session: SessionEntry | null
+  windows: Record<string, { used: number; resetsAt: string }>
+  readAt: number
+  isBeat: boolean
+}
+
+const BEHIND_MS = 150_000
+
+/** Whether an entry's last heartbeat is more than 2 minutes 30 seconds behind the newest one among the entries. */
+export const isBehind = (entry: SessionEntry, all: readonly SessionEntry[]): boolean => {
+  const own = Date.parse(entry.aliveAt)
+
+  if (Number.isNaN(own)) {
+    return true
+  }
+
+  const newest = Math.max(own, ...all.map(one => Date.parse(one.aliveAt)).filter(Number.isFinite))
+
+  return newest - own > BEHIND_MS
+}
+
+const tenth = (percent: number): number => Math.round(percent * 10) / 10
+
+const isListed = (list: readonly HistoryEntry[], resetsAt: string, tuning: Tuning): boolean =>
+  list.some(one => isSameReset(Date.parse(one.resetsAt), Date.parse(resetsAt), tuning))
+
+const windowsAfter = (
+  doc: Shared,
+  change: Change,
+  tuning: Tuning,
+): { windows: Shared['account']['windows']; history: Shared['history'] } => {
+  const windows = { ...doc.account.windows }
+  const history = { ...doc.history }
+
+  for (const kind of KINDS) {
+    const read = change.windows[kind]
+    const reset = read === undefined ? NaN : Date.parse(read.resetsAt)
+    const old = windows[kind]
+
+    if (read === undefined || Number.isNaN(reset) || (old !== undefined && change.readAt <= Date.parse(old.updatedAt))) {
+      continue
+    }
+
+    const before = history[kind] ?? []
+    const isEnded = old !== undefined && reset > Date.parse(old.resetsAt) && !isSameReset(reset, Date.parse(old.resetsAt), tuning)
+
+    if (isEnded && !isListed(before, old.resetsAt, tuning)) {
+      history[kind] = [...before, { resetsAt: old.resetsAt, final: old.used }].slice(-HISTORY_LIMIT)
+    }
+
+    windows[kind] = {
+      updatedAt: new Date(change.readAt).toISOString(),
+      used: tenth(read.used),
+      resetsAt: new Date(reset).toISOString(),
+      atReset: null,
+      rate: null,
+      pace: null,
+      level: null,
+      outAt: null,
+      burst: null,
+    }
+  }
+
+  return { windows, history }
+}
+
+/** The file after one session's change, with the entries the heartbeat finds stale removed. */
+export const applyChange = (
+  doc: Shared,
+  change: Change,
+  stale: (entry: SessionEntry, id: string) => boolean,
+  writer: string,
+  tuning: Tuning,
+): Shared => {
+  const read = Object.values(doc.sessions)
+  const sessions = Object.fromEntries(
+    Object.entries(doc.sessions).filter(([id, entry]) => id !== change.id && !(change.isBeat && (isBehind(entry, read) || stale(entry, id)))),
+  )
+  const own = doc.sessions[change.id]
+
+  if (change.session !== null) {
+    sessions[change.id] = {
+      ...change.session,
+      aliveAt: change.isBeat || own === undefined ? change.session.aliveAt : own.aliveAt,
+    }
+  }
+
+  const { windows, history } = windowsAfter(doc, change, tuning)
+
+  return { ...doc, writer, sessions, account: { windows }, history }
+}
 
 /** Where the shared files live, or null when no folder variable is set. */
 export const pathsOf = (env: PathEnv): Paths | null => {

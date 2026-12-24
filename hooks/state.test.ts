@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { parseShared, pathsOf } from './state'
-import type { HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
+import { ladders } from './config'
+import { applyChange, isBehind, parseShared, pathsOf } from './state'
+import type { Change, HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
 
 const window5: WindowEntry = {
   updatedAt: '2026-12-23T12:00:00.000Z',
@@ -127,5 +128,194 @@ test('parseShared checks each part alone', () => {
     ],
   ] as const) {
     expect(parseShared(text), name).toEqual(expected)
+  }
+})
+
+const T = ladders({}).tuning
+const SEC = 1000
+const HOUR = 3_600_000
+const NOW = Date.UTC(2026, 11, 23, 12)
+const at = (ms: number): string => new Date(NOW + ms).toISOString()
+
+const alive = (ms: number, extra: Partial<SessionEntry> = {}): SessionEntry => ({
+  ...session,
+  startedAt: at(-HOUR),
+  aliveAt: at(ms),
+  updatedAt: at(ms),
+  ...extra,
+})
+
+const win = (used: number, resetsIn: number, updatedAt: number): WindowEntry => ({ ...window5, used, resetsAt: at(resetsIn), updatedAt: at(updatedAt) })
+
+const file = (parts: Partial<Shared>): Shared => ({ version: 1, writer: '1.0.0', account: { windows: {} }, sessions: {}, history: {}, ...parts })
+
+const change = (extra: Partial<Change>): Change => ({ id: 'me', session: alive(0), windows: {}, readAt: NOW, isBeat: false, ...extra })
+
+const none = () => false
+
+test('applyChange changes only what one session owns', () => {
+  const mine = alive(0)
+
+  for (const [name, doc, one, stale, expected] of [
+    [
+      '[Success] When: a new session writes a window ; Should: add its entry and the window with every later field null',
+      file({}),
+      change({ session: mine, windows: { five_hour: { used: 30.06, resetsAt: at(2 * HOUR) } } }),
+      none,
+      file({
+        writer: '1.2.0',
+        sessions: { me: mine },
+        account: { windows: { five_hour: win(30.1, 2 * HOUR, 0) } },
+      }),
+    ],
+    [
+      '[Success] When: a window kind is unknown ; Should: leave it out',
+      file({}),
+      change({ windows: { spend_limit: { used: 30, resetsAt: at(HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine } }),
+    ],
+    [
+      '[Success] When: a resumed session writes ; Should: replace pid, procStart and startedAt in its one entry and keep aliveAt',
+      file({ sessions: { me: alive(-30 * SEC, { pid: 1, procStart: 'old', startedAt: at(-5 * HOUR) }) } }),
+      change({ session: alive(0, { pid: 2, procStart: 'new', startedAt: at(-SEC) }) }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: alive(-30 * SEC, { pid: 2, procStart: 'new', startedAt: at(-SEC), updatedAt: at(0) }) } }),
+    ],
+    [
+      '[Success] When: a null session is given ; Should: remove the entry and keep the others',
+      file({ sessions: { me: alive(0), other: alive(-SEC) } }),
+      change({ session: null }),
+      none,
+      file({ writer: '1.2.0', sessions: { other: alive(-SEC) } }),
+    ],
+    [
+      '[Success] When: a reading is older than the file window ; Should: leave the window as it was',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
+      change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
+    ],
+    [
+      '[Success] When: a reading is newer than the file window ; Should: replace the window',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ windows: { five_hour: { used: 52, resetsAt: at(2 * HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(52, 2 * HOUR, 0) } } }),
+    ],
+    [
+      '[Success] When: resetsAt is 2 hours later ; Should: append the old window as a history entry',
+      file({ account: { windows: { five_hour: win(88, HOUR, -SEC) } } }),
+      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      none,
+      file({
+        writer: '1.2.0',
+        sessions: { me: mine },
+        account: { windows: { five_hour: win(3, 3 * HOUR, 0) } },
+        history: { five_hour: [{ resetsAt: at(HOUR), final: 88 }] },
+      }),
+    ],
+    [
+      '[Success] When: resetsAt is 30 seconds later ; Should: append nothing',
+      file({ account: { windows: { five_hour: win(40, HOUR, -SEC) } } }),
+      change({ windows: { five_hour: { used: 41, resetsAt: at(HOUR + 30 * SEC) } } }),
+      none,
+      file({
+        writer: '1.2.0',
+        sessions: { me: mine },
+        account: { windows: { five_hour: win(41, HOUR + 30 * SEC, 0) } },
+      }),
+    ],
+    [
+      '[Success] When: the old resetsAt is already listed within the jitter ; Should: skip the entry',
+      file({
+        account: { windows: { five_hour: win(88, HOUR, -SEC) } },
+        history: { five_hour: [{ resetsAt: at(HOUR + 60 * SEC), final: 87 }] },
+      }),
+      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      none,
+      file({
+        writer: '1.2.0',
+        sessions: { me: mine },
+        account: { windows: { five_hour: win(3, 3 * HOUR, 0) } },
+        history: { five_hour: [{ resetsAt: at(HOUR + 60 * SEC), final: 87 }] },
+      }),
+    ],
+    [
+      '[Success] When: a fifth window ends ; Should: keep the newest four, oldest first',
+      file({
+        account: { windows: { five_hour: win(88, HOUR, -SEC) } },
+        history: { five_hour: [1, 2, 3, 4].map(n => ({ resetsAt: at(-n * 10 * HOUR), final: n })) },
+      }),
+      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      none,
+      file({
+        writer: '1.2.0',
+        sessions: { me: mine },
+        account: { windows: { five_hour: win(3, 3 * HOUR, 0) } },
+        history: {
+          five_hour: [
+            ...[2, 3, 4].map(n => ({ resetsAt: at(-n * 10 * HOUR), final: n })),
+            { resetsAt: at(HOUR), final: 88 },
+          ],
+        },
+      }),
+    ],
+    [
+      '[Success] When: the beat finds an entry stale ; Should: remove it and keep the others',
+      file({ sessions: { me: alive(-60 * SEC), gone: alive(-30 * SEC), kept: alive(-30 * SEC) } }),
+      change({ isBeat: true }),
+      (_: SessionEntry, id: string) => id === 'gone',
+      file({ writer: '1.2.0', sessions: { me: mine, kept: alive(-30 * SEC) } }),
+    ],
+    [
+      '[Success] When: the beat marks every entry stale ; Should: never judge its own entry',
+      file({ sessions: { me: alive(-60 * SEC), gone: alive(-30 * SEC) } }),
+      change({ isBeat: true }),
+      () => true,
+      file({ writer: '1.2.0', sessions: { me: mine } }),
+    ],
+    [
+      '[Success] When: a change is not a beat ; Should: remove no entry',
+      file({ sessions: { me: alive(-60 * SEC), gone: alive(-30 * SEC) } }),
+      change({}),
+      () => true,
+      file({ writer: '1.2.0', sessions: { me: alive(-60 * SEC, { updatedAt: at(0) }), gone: alive(-30 * SEC) } }),
+    ],
+    [
+      '[Success] When: the beat finds an entry 151 s behind the own old entry ; Should: remove it',
+      file({ sessions: { me: alive(-60 * SEC), late: alive(-211 * SEC) } }),
+      change({ isBeat: true }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine } }),
+    ],
+    [
+      '[Success] When: every entry is equally old after a wake ; Should: remove none',
+      file({ sessions: { me: alive(-HOUR), other: alive(-HOUR), third: alive(-HOUR) } }),
+      change({ isBeat: true }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine, other: alive(-HOUR), third: alive(-HOUR) } }),
+    ],
+  ] as const) {
+    expect(applyChange(doc, one, stale, '1.2.0', T), name).toEqual(expected)
+  }
+})
+
+test('isBehind compares an entry with the newest heartbeat', () => {
+  for (const [name, entry, all, expected] of [
+    ['[Success] When: the entry is 151 s behind ; Should: be behind', alive(-151 * SEC), [alive(-151 * SEC), alive(0)], true],
+    ['[Success] When: the entry is 149 s behind ; Should: not be behind', alive(-149 * SEC), [alive(-149 * SEC), alive(0)], false],
+    ['[Success] When: the entry is exactly 150 s behind ; Should: not be behind', alive(-150 * SEC), [alive(-150 * SEC), alive(0)], false],
+    [
+      '[Success] When: all are equally old after a wake ; Should: not be behind',
+      alive(-HOUR),
+      [alive(-HOUR), alive(-HOUR)],
+      false,
+    ],
+    ['[Success] When: a crashed entry sits beside a fresh one ; Should: be behind', alive(-10 * 60 * SEC), [alive(-10 * 60 * SEC), alive(0)], true],
+    ['[Success] When: the entry is alone ; Should: not be behind', alive(-HOUR), [alive(-HOUR)], false],
+    ['[Fail] When: the heartbeat time does not parse ; Should: be behind', alive(0, { aliveAt: 'later' }), [alive(0)], true],
+  ] as const) {
+    expect(isBehind(entry, all), name).toBe(expected)
   }
 })
