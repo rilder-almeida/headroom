@@ -3030,6 +3030,103 @@ test('[Success] When: a new id writes after a resume ; Should: take the time of 
   expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
 })
 
+const keepsSwitch = (on: On): unknown[] => {
+  const kept: unknown[] = []
+
+  on('state.set', (_, e, next) => {
+    if (e.key === 'switchedAt') {
+      kept.push(e.value)
+    }
+
+    return next(e)
+  })
+
+  return kept
+}
+
+test('[Success] When: a clear comes, then a second session.start and a new id writes ; Should: keep the switch time in the session state and take it as startedAt', async ($, on) => {
+  const files: Files = {}
+  const kept = keepsSwitch(on)
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('clear')
+
+  expect(kept).toEqual([new Date(NOW + 5000).toISOString()])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
+})
+
+test('[Success] When: a resume comes, then a second session.start and a new id writes ; Should: keep the switch time in the session state and take it as startedAt', async ($, on) => {
+  const files: Files = {}
+  const kept = keepsSwitch(on)
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('resume')
+
+  expect(kept).toEqual([new Date(NOW + 5000).toISOString()])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
+})
+
+test('[Success] When: a new module copy starts with a switch time the host kept and a new id writes ; Should: take that switch time as startedAt', async ($, on) => {
+  const files: Files = {}
+  const kept = new Date(NOW - 60_000).toISOString()
+
+  on('state.get', (_, e, next) => (e.key === 'switchedAt' ? { value: { value: kept, version: 1 } } : next(e)))
+  const { measure, who } = await sharing($, on, files)
+
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(kept)
+})
+
+test('[Fail] When: the switch time cannot be read ; Should: log one line and take the startedAt of the record', async ($, on) => {
+  const files: Files = {}
+
+  on('state.get', (_, e, next) => (e.key === 'switchedAt' ? { deny: 'state gone' } : next(e)))
+  const { measure, logs } = await sharing($, on, files)
+
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
+  expect(logs.filter(text => text.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not read the switch time: HooksError: headroom: $.state.get: state gone'])
+})
+
+test('[Fail] When: the switch time cannot be kept at a clear ; Should: log one line and take the startedAt of the record', async ($, on) => {
+  const files: Files = {}
+
+  on('state.set', (_, e, next) => (e.key === 'switchedAt' ? { deny: 'state full' } : next(e)))
+  const { measure, end, clock, who, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('clear')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
+  expect(logs.filter(text => text.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not keep the switch time: HooksError: headroom: $.state.set: state full'])
+})
+
 test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
   const files: Files = {}
   const { tool } = await sharing($, on, files)

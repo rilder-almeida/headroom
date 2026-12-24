@@ -82,6 +82,7 @@ declare module 'claude-code' {
       pending: string | null
       grant: Shaped<Grant>
       armedFor: Shaped<Armed | null>
+      switchedAt: string | null
       reading: Reading | null
       forecast: Forecasts
       details: boolean

@@ -40,6 +40,7 @@ const calls = atom({ plugin: 'headroom', key: 'calls' } as const, 0)
 const held = atom({ plugin: 'headroom', key: 'held' } as const, {} as Held)
 const implementers = atom({ plugin: 'headroom', key: 'implementers' } as const, {} as Implementers)
 const tick = atom({ plugin: 'headroom', key: 'tick' } as const, 0)
+const switchedAt = atom({ plugin: 'headroom', key: 'switchedAt' } as const, null as string | null)
 
 const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 
@@ -366,7 +367,6 @@ let lastShot = ''
 let lastWindows = ''
 let beating: { cancel: () => void } | null = null
 let working: SessionEntry['state'] = 'idle'
-let switchedAt: string | null = null
 const written = new Map<string, Facts>()
 
 const fieldOf = (value: unknown, key: string): unknown => (value as Record<string, unknown> | null | undefined)?.[key]
@@ -476,11 +476,16 @@ const shareNow = async (
   lastWindows = windowsShot
   written.set(id, known)
   const stamp = new Date(now).toISOString()
+  const switched = await read($, switchedAt).catch((error: unknown) => {
+    $.ui.log(`${NOTE} could not read the switch time: ${String(error)}`, { to: 'debug' })
+
+    return null
+  })
   const session: SessionEntry = {
     pid: known.pid,
     procStart: known.procStart,
     cwd: await $.session.cwd(),
-    startedAt: switchedAt ?? known.startedAt ?? stamp,
+    startedAt: switched ?? known.startedAt ?? stamp,
     aliveAt: stamp,
     updatedAt: stamp,
     state: working,
@@ -763,7 +768,11 @@ export const register: Register = (on, options) => {
     }
 
     if (e.reason === 'clear' || e.reason === 'resume') {
-      switchedAt = new Date(await $.clock.now()).toISOString()
+      const at = new Date(await $.clock.now()).toISOString()
+
+      await update($, switchedAt, () => at).catch((error: unknown) => {
+        $.ui.log(`${NOTE} could not keep the switch time: ${String(error)}`, { to: 'debug' })
+      })
     }
 
     const known = written.get(e.sessionId)
