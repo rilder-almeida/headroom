@@ -156,7 +156,7 @@ describe('rules', () => {
     expect(rule?.isWorse(1.4, 1)).toBe(false)
   })
 
-  test('the 7d usage rule in percent per millisecond', () => {
+  test('[Success] When: the 7d usage rule is built from the defaults ; Should: light at 3 and release at 2 times the sustainable rate', () => {
     const rule = usageRule('seven_day', T)
 
     expect([rule?.on, rule?.off].map(one => (one === undefined ? one : Math.round(one * 1e9) / 1e9))).toEqual([

@@ -8,9 +8,10 @@ export type { Kept, Latch, Latches, Sample, Samples, Trail }
 const MIN = 60_000
 const HOUR = 60 * MIN
 
+const isBurstKind = (kind: string): kind is 'five_hour' | 'seven_day' => kind === 'five_hour' || kind === 'seven_day'
+
 /** How far back the burst of a window kind looks, or undefined for a kind headroom does not know. */
-export const lookbackOf = (kind: string, tuning: Tuning): number | undefined =>
-  kind === 'five_hour' || kind === 'seven_day' ? tuning.lookback[kind] : undefined
+export const lookbackOf = (kind: string, tuning: Tuning): number | undefined => (isBurstKind(kind) ? tuning.lookback[kind] : undefined)
 
 /** A lookback in words: `20 minutes`, `3 hours`, `1 hour`. */
 export const span = (ms: number): string => {
@@ -95,18 +96,18 @@ const WORSE = 1.5
 /** The rule of a window kind's usage burst, in percent per millisecond, or undefined for a kind headroom does not know. */
 export const usageRule = (kind: string, tuning: Tuning): Rule | undefined => {
   const window = windowOf(kind)
-  const lookback = lookbackOf(kind, tuning)
-  const factors = kind === 'five_hour' || kind === 'seven_day' ? tuning.burst[kind] : undefined
 
-  if (window === undefined || lookback === undefined || factors === undefined) {
+  if (!isBurstKind(kind) || window === undefined) {
     return undefined
   }
 
   const safe = 100 / window.length
+  const { factor, release } = tuning.burst[kind]
+  const lookback = tuning.lookback[kind]
 
   return {
-    on: factors.factor * safe,
-    off: factors.release * safe,
+    on: factor * safe,
+    off: release * safe,
     settle: lookback / 4,
     pause: lookback,
     isWorse: (value, told) => value >= told * WORSE,
