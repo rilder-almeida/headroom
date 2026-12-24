@@ -236,6 +236,13 @@ test('applyChange changes only what one session owns', () => {
       }),
     ],
     [
+      '[Success] When: resetsAt has an offset spelling ; Should: write it in UTC with Z',
+      file({}),
+      change({ windows: { five_hour: { used: 30, resetsAt: new Date(NOW + 2 * HOUR).toISOString().replace('Z', '+00:00') } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(30, 2 * HOUR, 0) } } }),
+    ],
+    [
       '[Success] When: a window kind is unknown ; Should: leave it out',
       file({}),
       change({ windows: { spend_limit: { used: 30, resetsAt: at(HOUR) } } }),
@@ -606,6 +613,15 @@ test('commitShared keeps the internal file and publishes it', async () => {
       change({}),
       async () => false,
       { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1, says: 'it was foreign', asked: 0 },
+    ],
+    [
+      '[Success] When: an old temporary file is left by a crash ; Should: publish the new text over it',
+      { [STATE]: { text: shared(['seed']), version: 1 }, '/cfg/headroom/headroom.json.tmp-me': { text: 'old', version: 4 } },
+      [],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me', 'seed'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
     ],
     [
       '[Fail] When: every write misses ; Should: give up after one miss per session plus one, and log it',

@@ -81,7 +81,7 @@ export const isBehind = (entry: SessionEntry, all: readonly SessionEntry[]): boo
     return true
   }
 
-  const newest = Math.max(own, ...all.map(one => Date.parse(one.aliveAt)).filter(Number.isFinite))
+  const newest = Math.max(...all.map(one => Date.parse(one.aliveAt)).filter(Number.isFinite))
 
   return newest - own > BEHIND_MS
 }

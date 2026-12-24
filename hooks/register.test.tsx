@@ -2605,6 +2605,7 @@ const CFG = '/cfg'
 const STATE_FILE = `${CFG}/headroom/state.json`
 const PUBLISHED_FILE = `${CFG}/headroom/headroom.json`
 const MINUTE = 60_000
+const RECORD = `${CFG}/sessions/4242.json`
 
 const putFile = (files: Files, path: string, text: string): void => {
   files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
@@ -2655,7 +2656,7 @@ const aliveAtOf = (text: string | undefined): string | undefined => {
 const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const logs: string[] = []
-  const counted = { writes: 0, changes: 0 }
+  const counted = { writes: 0, changes: 0, reads: 0, settings: 0 }
   const who = { id: 'sess-1' }
   const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], isUsageDown: false, isIdDown: false }
 
@@ -2663,7 +2664,11 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
   on('process.hookEnv', () => ({ value: extra.hookEnv ?? { CLAUDE_PID: '4242' } }))
   on('session.id', () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }))
   on('session.cwd', () => ({ value: '/work' }))
-  on('settings.read', () => ({ value: { cleanupPeriodDays: extra.days } }))
+  on('settings.read', () => {
+    counted.settings += 1
+
+    return { value: { cleanupPeriodDays: extra.days } }
+  })
   on('fs.exists', (_, e) => ({ value: files[e.path] !== undefined }))
   on('fs.stat', (_, e) =>
     files[e.path] === undefined
@@ -2671,6 +2676,10 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
       : { value: { kind: 'file' as const, size: files[e.path]?.text.length ?? 0, mtimeMs: NOW, isLink: false, version: files[e.path]?.version } },
   )
   on('fs.read', (_, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
+      counted.reads += 1
+    }
+
     if (e.path.endsWith('/.claude-plugin/plugin.json')) {
       return { value: extra.manifest ?? '{"version":"1.2.0"}' }
     }
@@ -2929,8 +2938,6 @@ test('[Success] When: no measure has run ; Should: touch no file and start no he
   expect(logs).toEqual([])
 })
 
-const RECORD = `${CFG}/sessions/4242.json`
-
 test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
   const files: Files = {}
   const { tool } = await sharing($, on, files)
@@ -3104,4 +3111,32 @@ test('[Success] When: a session ends that never wrote ; Should: touch no file', 
   await end('other')
 
   expect(counted.writes).toBe(0)
+})
+
+test('[Success] When: several measures run ; Should: read the record and the manifest once and the settings only at a beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(31)
+  await measure(32)
+
+  expect([counted.reads, counted.settings]).toEqual([2, 0])
+
+  await clock.advance(MINUTE)
+
+  expect(counted.settings).toBe(1)
+})
+
+test('[Success] When: the session ends twice ; Should: remove its entry once', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, counted } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  const after = counted.writes
+
+  await end('other')
+
+  expect(counted.writes).toBe(after)
 })
