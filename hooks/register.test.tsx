@@ -2651,16 +2651,24 @@ const aliveAtOf = (text: string | undefined): string | undefined => {
 }
 
 const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
-  const counted = { writes: 0, changes: 0, reads: 0, settings: 0 }
+  const counted = { writes: 0, changes: 0, reads: 0, settings: 0, usages: 0 }
   const who = { id: 'sess-1' }
-  const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], startedAt: NOW - HOUR, isUsageDown: false, isIdDown: false }
+  const live = {
+    percent: 30 as number | undefined,
+    limits: [] as SessionRateLimit[],
+    startedAt: NOW - HOUR,
+    isUsageDown: false,
+    isIdDown: false,
+    isHookEnvDown: false,
+    isRecordTorn: false,
+  }
   const disk = diskOf(files, extra.manifest)
-  const { hookEnv } = extra
+  const { hookEnv = { CLAUDE_PID: '4242' } } = extra
   const { clock, logs } = await simulate(
     $,
     on,
     {
-      ...(hookEnv === undefined ? {} : { 'process.hookEnv': () => ({ value: hookEnv }) }),
+      'process.hookEnv': () => (live.isHookEnvDown ? { deny: 'env down' } : { value: hookEnv }),
       'session.id': () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }),
       'settings.read': () => {
         counted.settings += 1
@@ -2670,6 +2678,10 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
       'fs.read': ($, e, next) => {
         if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
           counted.reads += 1
+        }
+
+        if (live.isRecordTorn && e.path === RECORD) {
+          return { value: '{"pid": 42' }
         }
 
         return disk['fs.read']($, e, next)
@@ -2686,10 +2698,13 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
 
         return disk['fs.write']($, e, next)
       },
-      'session.usage': () =>
-        live.isUsageDown
+      'session.usage': () => {
+        counted.usages += 1
+
+        return live.isUsageDown
           ? { deny: 'usage down' }
-          : { value: { startedAt: live.startedAt, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
+          : { value: { startedAt: live.startedAt, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } }
+      },
     },
     { files, stored: extra.stored, env: extra.env ?? { CLAUDE_CONFIG_DIR: CFG } },
   )
@@ -3186,6 +3201,71 @@ test('[Fail] When: CLAUDE_PID is missing ; Should: write nothing and log why', a
 
   expect(counted.writes).toBe(0)
   expect(logs).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing and session.start runs again ; Should: start no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted } = await sharing($, on, files, { hookEnv: {} })
+
+  await clock.advance(MINUTE)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+})
+
+test('[Success] When: the Claude Code record does not exist ; Should: write a null procStart and keep the heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  delete files[RECORD]
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBeNull()
+
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+})
+
+test('[Fail] When: hookEnv refuses once, then answers ; Should: log one line, then write the entry', async ($, on) => {
+  const files: Files = {}
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.isHookEnvDown = true
+  await measure(30)
+  live.isHookEnvDown = false
+  await measure(31)
+
+  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not be set up: HooksError: headroom: $.process.hookEnv: env down'])
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+})
+
+test('[Fail] When: the record read gives half-written text once ; Should: write a null procStart, then the record value at the next write', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live, logs } = await sharing($, on, files)
+
+  live.isRecordTorn = true
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBeNull()
+
+  live.isRecordTorn = false
+  await clock.advance(1000)
+  await measure(30, FIVE(31))
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBe('98765')
+  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toHaveLength(1)
 })
 
 test('[Fail] When: plugin.json has no version ; Should: write nothing and log why', async ($, on) => {

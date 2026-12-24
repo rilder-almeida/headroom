@@ -358,14 +358,17 @@ const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
   return run
 }
 
-type Facts = { paths: Paths; pid: number; procStart: string | null; writer: string }
+type Facts = { paths: Paths; pid: number; writer: string }
+
+class Missing extends Error {}
 
 const KNOWN: readonly string[] = Object.values(KIND)
 const NOTE = 'headroom: the shared file'
 const MINUTE = 60_000
 const DAY = 86_400_000
 
-let facts: Facts | null = null
+let facts: Facts | 'off' | null = null
+let started: { procStart: string | null } | null = null
 let lastShot = ''
 let lastWindows = ''
 let beating: { cancel: () => void } | null = null
@@ -385,39 +388,61 @@ const resolveFacts = async ($: EngineInterface): Promise<Facts> => {
   })
 
   if (paths === null) {
-    throw new Error('no folder variable is set')
+    throw new Missing('no folder variable is set')
   }
 
   const pid = Number((await $.process.hookEnv()).CLAUDE_PID)
 
   if (!Number.isInteger(pid)) {
-    throw new Error('CLAUDE_PID is not a whole number')
+    throw new Missing('CLAUDE_PID is not a whole number')
   }
 
-  const record = await recordOf($, paths, pid)
-  const procStart = fieldOf(record, 'procStart')
   const writer = fieldOf(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)), 'version')
 
   if (typeof writer !== 'string') {
-    throw new Error('plugin.json has no version')
+    throw new Missing('plugin.json has no version')
   }
 
-  return {
-    paths,
-    pid,
-    procStart: procStart === undefined || procStart === null ? null : String(procStart),
-    writer,
-  }
+  return { paths, pid, writer }
 }
 
 const factsOf = async ($: EngineInterface): Promise<Facts | null> => {
-  try {
-    facts ??= await resolveFacts($)
-  } catch (error) {
-    $.ui.log(`${NOTE} could not be set up: ${String(error)}`, { to: 'debug' })
+  if (facts === 'off') {
+    return null
   }
 
-  return facts
+  try {
+    facts ??= await resolveFacts($)
+
+    return facts
+  } catch (error) {
+    $.ui.log(`${NOTE} could not be set up: ${String(error)}`, { to: 'debug' })
+
+    if (error instanceof Missing) {
+      facts = 'off'
+      beating?.cancel()
+      beating = null
+    }
+
+    return null
+  }
+}
+
+const procStartOf = async ($: EngineInterface, known: Facts): Promise<string | null> => {
+  try {
+    if (started === null) {
+      const isThere = await $.fs.exists(`${known.paths.root}/sessions/${known.pid}.json`)
+      const procStart = isThere ? fieldOf(await recordOf($, known.paths, known.pid), 'procStart') : null
+
+      started = { procStart: procStart === undefined || procStart === null ? null : String(procStart) }
+    }
+
+    return started.procStart
+  } catch (error) {
+    $.ui.log(`${NOTE} could not read its Claude Code record: ${String(error)}`, { to: 'debug' })
+
+    return null
+  }
 }
 
 const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
@@ -474,7 +499,7 @@ const shareNow = async (
   const stamp = new Date(now).toISOString()
   const session: SessionEntry = {
     pid: known.pid,
-    procStart: known.procStart,
+    procStart: await procStartOf($, known),
     cwd: await $.session.cwd(),
     startedAt: new Date((await $.session.usage()).startedAt).toISOString(),
     aliveAt: stamp,
@@ -507,6 +532,10 @@ const shareNow = async (
 }
 
 const heartbeat = ($: EngineInterface, config: Ladders): void => {
+  if (facts === 'off') {
+    return
+  }
+
   beating ??= $.clock.every(MINUTE, () => {
     enqueue(async () => {
       const latest = await $.session.usage()
