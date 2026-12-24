@@ -1,22 +1,166 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, ToolCallResult, TurnUsage } from 'claude-code'
+import type { AgentInfo, AgentReportInput, AgentReportResult, Args, Hook, On, PluginOptions, RenderSurface, SessionRateLimit, SessionUsage, ToolCallResult, TurnUsage } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+
+import { parseShared, pathsOf } from './state'
+import type { SessionEntry, Shared } from './state'
+import type { Armed } from '../types'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 23, 12)
 const resetIn = (ms: number) => new Date(NOW + ms).toISOString()
 
-const usage = (on: On, percent: number | undefined, rateLimits: SessionRateLimit[]) =>
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent }, rateLimits },
-  }))
+type Files = Record<string, { text: string; version: number }>
 
-const start = async (on: On, $: Engine, stored?: Record<string, unknown>) => {
-  mock.store(on, stored)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+const putFile = (files: Files, path: string, text: string): void => {
+  files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
 }
+
+const MANIFEST = '{"version":"1.2.0"}'
+
+type Disk = 'fs.exists' | 'fs.stat' | 'fs.read' | 'fs.write' | 'fs.copy' | 'fs.rename'
+
+const diskOf = (files: Files, manifest = MANIFEST): { [E in Disk]: Hook<E> } => ({
+  'fs.exists': (_, e) => ({ value: files[e.path] !== undefined }),
+  'fs.stat': (_, e) =>
+    files[e.path] === undefined
+      ? { deny: 'ENOENT' }
+      : { value: { kind: 'file' as const, size: files[e.path]?.text.length ?? 0, mtimeMs: NOW, isLink: false, version: files[e.path]?.version } },
+  'fs.read': (_, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: manifest }
+    }
+
+    return files[e.path] === undefined ? { deny: 'ENOENT' } : { value: files[e.path]?.text ?? '' }
+  },
+  'fs.write': (_, e) => {
+    const current = files[e.path]?.version ?? 0
+
+    if (current !== e.ifVersion) {
+      return { value: { isSet: false, version: current } }
+    }
+
+    putFile(files, e.path, e.text)
+
+    return { value: { isSet: true, version: files[e.path]?.version ?? 0 } }
+  },
+  'fs.copy': (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+
+    return { value: undefined }
+  },
+  'fs.rename': (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+    delete files[e.from]
+
+    return { value: undefined }
+  },
+})
+
+type Simulated =
+  | Disk
+  | 'session.start'
+  | 'session.end'
+  | 'session.state'
+  | 'session.measure'
+  | 'session.usage'
+  | 'session.id'
+  | 'session.cwd'
+  | 'session.surfaces'
+  | 'command.register'
+  | 'process.hookEnv'
+  | 'settings.read'
+  | 'store.get'
+  | 'store.set'
+  | 'ui.log'
+  | 'classic.PostToolUse'
+  | 'prompt.submit'
+  | 'tool.call'
+  | 'agent.list'
+  | 'agent.report'
+
+type Overrides = { [E in Simulated]?: Hook<E> }
+
+type World = { files?: Files; stored?: Record<string, unknown>; env?: Record<string, string>; start?: Args<'session.start'> }
+
+const HOME_DIR = '/home/person'
+
+const simulate = async ($: Engine, on: On, over: Overrides = {}, world: World = {}) => {
+  const clock = mock.clock(on, { now: NOW })
+  const logs: string[] = []
+  const files = world.files ?? {}
+  const env = world.env ?? { HOME: HOME_DIR }
+  const store: Record<string, unknown> = { ...world.stored }
+  const last: Pick<SessionUsage, 'context' | 'rateLimits'> = { context: { window: 1_000_000 }, rateLimits: [] }
+  const root = pathsOf({ configDir: env.CLAUDE_CONFIG_DIR, home: env.HOME, userProfile: env.USERPROFILE })?.root
+  const disk = diskOf(files)
+
+  if (root !== undefined) {
+    putFile(files, `${root}/sessions/4242.json`, JSON.stringify({ pid: 4242, sessionId: 'sess-1', procStart: '98765', startedAt: NOW - HOUR }))
+  }
+
+  mock.env(on, env)
+  on('fs.exists', over['fs.exists'] ?? disk['fs.exists'])
+  on('fs.stat', over['fs.stat'] ?? disk['fs.stat'])
+  on('fs.read', over['fs.read'] ?? disk['fs.read'])
+  on('fs.write', over['fs.write'] ?? disk['fs.write'])
+  on('fs.copy', over['fs.copy'] ?? disk['fs.copy'])
+  on('fs.rename', over['fs.rename'] ?? disk['fs.rename'])
+  on('session.start', over['session.start'] ?? ((_, e) => ({ cwd: e.cwd })))
+  on('session.end', over['session.end'] ?? ((_, e) => ({ sessionId: e.sessionId })))
+  on('session.state', over['session.state'] ?? ((_, e) => ({ status: e.status })))
+  on(
+    'session.measure',
+    over['session.measure'] ??
+      ((_, e) => {
+        last.context = e.context
+        last.rateLimits = e.rateLimits
+
+        return { changed: e.changed }
+      }),
+  )
+  on('session.usage', over['session.usage'] ?? (() => ({ value: { startedAt: NOW, context: last.context, rateLimits: last.rateLimits } })))
+  on('session.id', over['session.id'] ?? (() => ({ value: 'sess-1' })))
+  on('session.cwd', over['session.cwd'] ?? (() => ({ value: '/work' })))
+  on('session.surfaces', over['session.surfaces'] ?? (() => ({ value: ['terminal'] })))
+  on('command.register', over['command.register'] ?? (() => ({ value: { command: 'headroom' } })))
+  on('process.hookEnv', over['process.hookEnv'] ?? (() => ({ value: { CLAUDE_PID: '4242' } })))
+  on('settings.read', over['settings.read'] ?? (() => ({ value: { cleanupPeriodDays: undefined } })))
+  on('store.get', over['store.get'] ?? ((_, e) => ({ value: store[e.key] })))
+  on(
+    'store.set',
+    over['store.set'] ??
+      ((_, e) => {
+        store[e.key] = e.value
+
+        return { value: undefined }
+      }),
+  )
+  on(
+    'ui.log',
+    over['ui.log'] ??
+      ((_, e) => {
+        logs.push(e.text)
+
+        return { value: undefined }
+      }),
+  )
+  on('classic.PostToolUse', over['classic.PostToolUse'] ?? (() => ({})))
+  on('prompt.submit', over['prompt.submit'] ?? ((_, e) => ({ text: e.text })))
+  on('tool.call', over['tool.call'] ?? (() => ({ result: {} })))
+  on('agent.list', over['agent.list'] ?? (() => ({ value: [] })))
+  on('agent.report', over['agent.report'] ?? ((_, e) => ({ text: e.text })))
+  await $.session.start(world.start ?? { cwd: '/', surface: 'terminal', isInteractive: true })
+
+  return { clock, logs, files, store }
+}
+
+const about = (logs: readonly string[], subjects: readonly string[]): string[] =>
+  logs.filter(line => subjects.some(subject => line.startsWith(subject)))
+
+const usage =
+  (percent: number | undefined, rateLimits: SessionRateLimit[]): Hook<'session.usage'> =>
+  () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent }, rateLimits } })
 
 const run = ($: Engine) =>
   $.command.run({
@@ -27,12 +171,12 @@ const run = ($: Engine) =>
   })
 
 test('the command reports context, windows and pace', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 67, [
-    { kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(2.5 * HOUR) },
-    { kind: 'seven_day', percentUsed: 40, resetsAt: resetIn(84 * HOUR) },
-  ])
-  await start(on, $)
+  await simulate($, on, {
+    'session.usage': usage(67, [
+      { kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(2.5 * HOUR) },
+      { kind: 'seven_day', percentUsed: 40, resetsAt: resetIn(84 * HOUR) },
+    ]),
+  })
 
   const { text } = await run($)
 
@@ -48,9 +192,7 @@ test('the command reports context, windows and pace', async ($, on) => {
 })
 
 test('the command says why pace is missing', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(10, []) })
 
   const { text } = await run($)
 
@@ -75,34 +217,38 @@ const BAND = {
 const submit = ($: Engine, text: string) =>
   $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
 
-const harness = async ($: Engine, on: On, stored?: Record<string, unknown>) => {
+const harness = async ($: Engine, on: On, over: Overrides = {}, world: World = {}) => {
   const toasts: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
 
-  mock.clock(on, { now: NOW })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
     return { value: undefined }
   })
-  on('prompt.submit', (_, e) => {
-    contexts.push(e.context)
-
-    return { text: e.text }
-  })
-  on('classic.PostToolUse', () => ({}))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
 
     return <Text>engine</Text>
   })
-  await start(on, $, stored)
+  const { logs } = await simulate(
+    $,
+    on,
+    {
+      'prompt.submit': (_, e) => {
+        contexts.push(e.context)
+
+        return { text: e.text }
+      },
+      ...over,
+    },
+    world,
+  )
 
   const measure = (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
     $.session.measure({ context: { window: 1_000_000, percent }, rateLimits, changed: ['context'] })
 
-  return { toasts, contexts, measure }
+  return { toasts, contexts, logs, measure }
 }
 
 const WARM_50 = 'headroom: context warm 50%: consider a fresh session at the next natural stop point'
@@ -137,8 +283,7 @@ test('the line reaches the model once', async ($, on) => {
 })
 
 test('a finished tool refreshes the level mid-turn', async ($, on) => {
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
 
   const after = await $.classic.PostToolUse({
     tool_name: 'Bash',
@@ -151,8 +296,7 @@ test('a finished tool refreshes the level mid-turn', async ($, on) => {
 })
 
 test('parallel tool results raise one notice', async ($, on) => {
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -163,7 +307,6 @@ test('parallel tool results raise one notice', async ($, on) => {
 
 const failFirstLoad = (on: On) => {
   const gets = { levels: 0, grant: 0 }
-  const logs: string[] = []
 
   on('state.get', (_, e, next) => {
     if (e.key === 'grant') {
@@ -182,23 +325,16 @@ const failFirstLoad = (on: On) => {
 
     return next(e)
   })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
 
-    return { value: undefined }
-  })
-
-  return { gets, logs }
+  return gets
 }
 
 const toolResult = ($: Engine, id: string) =>
   $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
 test('[Success] When: the first load of the stored levels fails and the second works ; Should: report levels again', async ($, on) => {
-  const { logs } = failFirstLoad(on)
-
-  usage(on, 50, [])
-  await harness($, on)
+  failFirstLoad(on)
+  const { logs } = await harness($, on, { 'session.usage': usage(50, []) })
 
   const first = await toolResult($, 't1')
   const second = await toolResult($, 't2')
@@ -209,10 +345,9 @@ test('[Success] When: the first load of the stored levels fails and the second w
 })
 
 test('[Success] When: two readings wait on one retried load ; Should: load once', async ($, on) => {
-  const { gets } = failFirstLoad(on)
+  const gets = failFirstLoad(on)
 
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
   await toolResult($, 't1')
   const before = gets.grant
 
@@ -225,29 +360,25 @@ test('the forecast is stored only when a window moves', async ($, on) => {
   const stored: unknown[] = []
   const samples: unknown[] = []
   const used = { now: 40 }
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: {
-      startedAt: NOW,
-      context: { window: 1_000_000, percent: 10 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: used.now, resetsAt: resetIn(2.5 * HOUR) }],
-    },
-  }))
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'forecast') {
-      stored.push(e.value)
-    } else if (e.key === 'samples') {
-      samples.push(e.value)
-    }
-
-    return { value: undefined }
-  })
   on('ui.toast', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock } = await simulate($, on, {
+    'session.usage': () => ({
+      value: {
+        startedAt: NOW,
+        context: { window: 1_000_000, percent: 10 },
+        rateLimits: [{ kind: 'five_hour', percentUsed: used.now, resetsAt: resetIn(2.5 * HOUR) }],
+      },
+    }),
+    'store.set': (_, e) => {
+      if (e.key === 'forecast') {
+        stored.push(e.value)
+      } else if (e.key === 'samples') {
+        samples.push(e.value)
+      }
+
+      return { value: undefined }
+    },
+  })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -263,16 +394,12 @@ test('the forecast is stored only when a window moves', async ($, on) => {
 
 test('a burst tells the model when it lights, keeps quiet in its pause, and tells again when worse', async ($, on) => {
   const fill = { now: 30 }
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] },
-  }))
-  mock.store(on)
   on('ui.toast', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock } = await simulate($, on, {
+    'session.usage': () => ({
+      value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] },
+    }),
+  })
   const notes: (readonly string[] | undefined)[] = []
   const result = async (percent: number) => {
     fill.now = percent
@@ -366,22 +493,18 @@ test('a pace line carries its run-out time', async ($, on) => {
 test('a reading steps the forecast and stores it', async ($, on) => {
   const stored: unknown[] = []
   const samples: unknown[] = []
-  mock.clock(on, { now: NOW })
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'forecast') {
-      stored.push(e.value)
-    } else if (e.key === 'samples') {
-      samples.push(e.value)
-    }
-
-    return { value: undefined }
-  })
   on('ui.toast', () => ({ value: undefined }))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await simulate($, on, {
+    'store.set': (_, e) => {
+      if (e.key === 'forecast') {
+        stored.push(e.value)
+      } else if (e.key === 'samples') {
+        samples.push(e.value)
+      }
+
+      return { value: undefined }
+    },
+  })
 
   const limit = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }
   await $.session.measure({ context: { window: 1_000_000, percent: 10 }, rateLimits: [limit], changed: ['rateLimits'] })
@@ -444,7 +567,7 @@ test('the details button toggles the full view', async ($, on) => {
 })
 
 test('a stored toggle opens the full view', async ($, on) => {
-  const { measure } = await harness($, on, { details: true })
+  const { measure } = await harness($, on, {}, { stored: { details: true } })
 
   await measure(10)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -475,43 +598,44 @@ const gate = async (
   const labels: string[] = []
   const ran: string[] = []
 
-  mock.clock(on, { now: NOW })
   on('ui.toast', () => ({ value: undefined }))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('tool.call', async (_, e) => {
-    if (e.tool !== 'AskUserQuestion') {
-      ran.push(e.tool_use_id ?? e.tool)
+  const { logs } = await simulate(
+    $,
+    on,
+    {
+      'tool.call': async (_, e) => {
+        if (e.tool !== 'AskUserQuestion') {
+          ran.push(e.tool_use_id ?? e.tool)
 
-      return { result: {} }
-    }
+          return { result: {} }
+        }
 
-    const question = e.questions[0]?.question ?? ''
-    asked.push(question)
-    labels.push(...(e.questions[0]?.options.map(option => option.label) ?? []))
-    const answer = await (answers.shift() ?? 'Continue')
+        const question = e.questions[0]?.question ?? ''
+        asked.push(question)
+        labels.push(...(e.questions[0]?.options.map(option => option.label) ?? []))
+        const answer = await (answers.shift() ?? 'Continue')
 
-    return answer === 'dismiss'
-      ? { deny: 'dismissed' }
-      : { result: { questions: e.questions, answers: { [question]: answer } } }
-  })
-  on('session.surfaces', () => {
-    if (surfaces === 'broken') {
-      throw new Error('api changed')
-    }
+        return answer === 'dismiss'
+          ? { deny: 'dismissed' }
+          : { result: { questions: e.questions, answers: { [question]: answer } } }
+      },
+      'session.surfaces': () => {
+        if (surfaces === 'broken') {
+          return { deny: 'api changed' }
+        }
 
-    return { value: surfaces }
-  })
-  mock.store(on)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: surfaces === 'broken' ? 'terminal' : surfaces[0] ?? null, isInteractive: false })
+        return { value: surfaces }
+      },
+    },
+    { start: { cwd: '/', surface: surfaces === 'broken' ? 'terminal' : surfaces[0] ?? null, isInteractive: false } },
+  )
 
   const measure = (percent: number, rateLimits: SessionRateLimit[] = []) =>
     $.session.measure({ context: { window: 1_000_000, percent }, rateLimits, changed: ['context'] })
   const call = (id: string, agentId?: string) =>
     $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: id, agentId })
 
-  return { asked, labels, ran, measure, call }
+  return { asked, labels, ran, logs, measure, call }
 }
 
 test('ask confirms once per level', async ($, on) => {
@@ -619,44 +743,21 @@ test('parallel calls share one ask', async ($, on) => {
   expect(ran.sort()).toEqual(['a', 'b'])
 })
 
-type TimerSetup = { seed?: { resetsAt: string; used: number }; raw?: unknown; isSubmitBroken?: boolean; windows?: SessionRateLimit[]; down?: { now: boolean } }
+type TimerSetup = { armed?: { seed: Armed } | { raw: unknown }; submit?: 'broken' | { drop: string }; windows?: SessionRateLimit[]; down?: { now: boolean } }
 
 const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
-  const { seed, isSubmitBroken = false, down = { now: false } } = setup
+  const { armed, submit, down = { now: false } } = setup
   const windows = setup.windows ?? [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }]
   const toasts: string[] = []
   const prompts: string[] = []
-  const clock = mock.clock(on, { now: NOW })
 
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
     return { value: undefined }
   })
-  on('prompt.submit', (_, e) => {
-    if (isSubmitBroken) {
-      throw new Error('host gone')
-    }
 
-    prompts.push(e.text)
-
-    return { text: e.text }
-  })
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('session.usage', () =>
-    down.now
-      ? { deny: 'usage down' }
-      : { value: { startedAt: NOW, context: { window: 1_000_000, percent: 20 }, rateLimits: windows } },
-  )
-  mock.store(on)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-
-  if (seed !== undefined && setup.raw !== undefined) {
-    throw new Error('timer: pass seed or raw, not both')
-  }
-
-  const stored = setup.raw ?? (seed === undefined ? undefined : { shape: 'armed-2', value: seed })
+  const stored = armed === undefined ? undefined : 'raw' in armed ? armed.raw : { shape: 'armed-2', value: armed.seed }
   let isWritten = false
   let kept: unknown
   let replay: unknown
@@ -689,7 +790,25 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
     return next(e)
   })
 
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock, logs } = await simulate($, on, {
+    'prompt.submit': (_, e) => {
+      if (submit === 'broken') {
+        throw new Error('host gone')
+      }
+
+      if (submit !== undefined) {
+        return { drop: submit.drop }
+      }
+
+      prompts.push(e.text)
+
+      return { text: e.text }
+    },
+    'session.usage': () =>
+      down.now
+        ? { deny: 'usage down' }
+        : { value: { startedAt: NOW, context: { window: 1_000_000, percent: 20 }, rateLimits: windows } },
+  })
 
   const restart = () => {
     replay = kept
@@ -704,7 +823,7 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
       changed: ['rateLimits'],
     })
 
-  return { toasts, prompts, clock, measure, restart }
+  return { toasts, prompts, clock, logs, measure, restart }
 }
 
 test('[Success] When: the 5h window passes wake_at ; Should: arm the timer and wake at the reset', async ($, on) => {
@@ -751,7 +870,7 @@ const ARMED = resetIn(HOUR / 2)
 const HOT = [{ kind: 'five_hour', percentUsed: 80, resetsAt: ARMED }]
 
 test('[Success] When: a reload finds the timer armed ; Should: re-arm and wake once', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: HOT })
 
   await clock.advance(HOUR / 2 + 60_000)
 
@@ -811,7 +930,7 @@ test('[Success] When: resetsAt moves more than reset_jitter_minutes ; Should: re
 
 test('[Success] When: a reload sees the armed reset moved within the jitter ; Should: stay armed and wake once', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: ARMED, used: 80 },
+    armed: { seed: { resetsAt: ARMED, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR / 2 + 30_000) }],
   })
 
@@ -822,7 +941,7 @@ test('[Success] When: a reload sees the armed reset moved within the jitter ; Sh
 
 test('[Success] When: a reload comes after the armed time but before a later reset within the jitter ; Should: stay armed and wake once after the real reset', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(2 * 60_000) }],
   })
 
@@ -834,7 +953,7 @@ test('[Success] When: a reload comes after the armed time but before a later res
 
 test('[Success] When: a reload comes before the armed time and after an earlier reset within the jitter ; Should: stay armed and wake once', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-30_000) }],
   })
 
@@ -846,14 +965,7 @@ test('[Success] When: a reload comes before the armed time and after an earlier 
 
 test('[Success] When: the usage read fails inside the wake ; Should: let the next reading arm the timer again', async ($, on) => {
   const down = { now: false }
-  const logs: string[] = []
-
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { prompts, clock, measure } = await timer($, on, { down })
+  const { prompts, clock, logs, measure } = await timer($, on, { down })
 
   await measure(80, resetIn(HOUR))
   down.now = true
@@ -976,13 +1088,7 @@ test('a malformed value under the same shape lets the call run', async ($, on) =
       ? { value: { value: { shape: 'levels-2', value: { context: 'bad', pace: null } }, version: 0 } }
       : next(e),
   )
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { ran, call } = await gate($, on)
+  const { ran, logs, call } = await gate($, on)
 
   await call('a')
 
@@ -1030,9 +1136,7 @@ test('levels stored under the old names are dropped', async ($, on) => {
 })
 
 test('the command marks a window that reset since the last reading', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 20, [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-60_000) }])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(20, [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-60_000) }]) })
 
   const { text } = await run($)
 
@@ -1041,9 +1145,7 @@ test('the command marks a window that reset since the last reading', async ($, o
 })
 
 test('the command labels a young window by its length', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 20, [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(4.8 * HOUR) }])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(20, [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(4.8 * HOUR) }]) })
 
   const { text } = await run($)
 
@@ -1061,13 +1163,7 @@ test('a reset already past never arms', async ($, on) => {
 })
 
 test('a failed wake is logged', async ($, on) => {
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { clock, measure } = await timer($, on, { isSubmitBroken: true })
+  const { clock, logs, measure } = await timer($, on, { submit: 'broken' })
 
   await measure(80, resetIn(HOUR))
   await clock.advance(HOUR + 60_000)
@@ -1075,8 +1171,27 @@ test('a failed wake is logged', async ($, on) => {
   expect(logs.some(text => text.includes('wake failed'))).toBe(true)
 })
 
+test('[Success] When: the wake prompt enters ; Should: log no wake line', async ($, on) => {
+  const { clock, logs, measure, prompts } = await timer($, on)
+
+  await measure(80, resetIn(HOUR))
+  await clock.advance(HOUR + 60_000)
+
+  expect(prompts).toHaveLength(1)
+  expect(about(logs, ['headroom: wake'])).toEqual([])
+})
+
+test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug', async ($, on) => {
+  const { clock, logs, measure } = await timer($, on, { submit: { drop: 'host gone' } })
+
+  await measure(80, resetIn(HOUR))
+  await clock.advance(HOUR + 60_000)
+
+  expect(about(logs, ['headroom: wake'])).toEqual(['headroom: wake dropped: host gone'])
+})
+
 test('[Success] When: a reload comes under a raised wake_at ; Should: drop the timer', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: HOT })
 
   await clock.advance(HOUR)
 
@@ -1086,7 +1201,7 @@ test('[Success] When: a reload comes under a raised wake_at ; Should: drop the t
 test('[Success] When: a reload comes after a reset but before its wake ; Should: wake once', async ($, on) => {
   const past = resetIn(-30_000)
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: past, used: 80 },
+    armed: { seed: { resetsAt: past, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
   })
 
@@ -1098,7 +1213,7 @@ test('[Success] When: a reload comes after a reset but before its wake ; Should:
 test('[Success] When: a reload comes once the wake of a past reset is due ; Should: drop the timer', async ($, on) => {
   const past = resetIn(-60_000)
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: past, used: 80 },
+    armed: { seed: { resetsAt: past, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
   })
 
@@ -1108,7 +1223,7 @@ test('[Success] When: a reload comes once the wake of a past reset is due ; Shou
 })
 
 test('[Success] When: no five_hour reading comes at start and the stored reset is ahead ; Should: wake once after the reset', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR / 2 + 60_000 - 1)
   expect(prompts).toEqual([])
@@ -1117,7 +1232,7 @@ test('[Success] When: no five_hour reading comes at start and the stored reset i
 })
 
 test('[Success] When: no reading comes at start and wake_at is above the stored use ; Should: send no prompt', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1126,14 +1241,7 @@ test('[Success] When: no reading comes at start and wake_at is above the stored 
 
 test('[Success] When: the usage read fails at start ; Should: log it, keep the stored timer and wake once', async ($, on) => {
   const down = { now: true }
-  const logs: string[] = []
-
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, down })
+  const { prompts, clock, logs } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, down })
 
   down.now = false
   await clock.advance(HOUR / 2 + 60_000)
@@ -1143,7 +1251,7 @@ test('[Success] When: the usage read fails at start ; Should: log it, keep the s
 })
 
 test('[Success] When: no reading comes at start and the stored wake is already due ; Should: send no prompt', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: resetIn(-60_000), used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: resetIn(-60_000), used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1152,7 +1260,7 @@ test('[Success] When: no reading comes at start and the stored wake is already d
 
 test('[Success] When: the start reading already shows a new 5h window ; Should: wake once and prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }],
   })
 
@@ -1162,7 +1270,7 @@ test('[Success] When: the start reading already shows a new 5h window ; Should: 
 })
 
 test('[Success] When: the stored armed value has the old string form ; Should: read it as unarmed and send no prompt', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { raw: ARMED, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { raw: ARMED }, windows: HOT })
 
   await clock.advance(HOUR)
 
@@ -1170,7 +1278,7 @@ test('[Success] When: the stored armed value has the old string form ; Should: r
 })
 
 test('[Success] When: wake_at is 0 and a timer is stored ; Should: drop it and send no prompt', { options: { wake_at: 0 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1179,7 +1287,7 @@ test('[Success] When: wake_at is 0 and a timer is stored ; Should: drop it and s
 
 test('[Success] When: the stored wake is due but the same reset now reads later ; Should: wake once after the later reset', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(60_000) }],
   })
 
@@ -1191,7 +1299,7 @@ test('[Success] When: the stored wake is due but the same reset now reads later 
 
 test('[Success] When: the stored wake is due and only a seven_day reading matches its reset ; Should: send no prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'seven_day', percentUsed: 80, resetsAt: resetIn(60_000) }],
   })
 
@@ -1202,7 +1310,7 @@ test('[Success] When: the stored wake is due and only a seven_day reading matche
 
 test('[Success] When: the stored wake is due and the start reading shows a new 5h window ; Should: send no prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }],
   })
 
@@ -1212,7 +1320,7 @@ test('[Success] When: the stored wake is due and the start reading shows a new 5
 })
 
 test('[Success] When: a start drops the stored timer and a later reading shows the same reset past wake_at ; Should: arm and wake once', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock, measure } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock, measure } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await measure(95, ARMED)
   await clock.advance(HOUR / 2 + 60_000)
@@ -1221,8 +1329,7 @@ test('[Success] When: a start drops the stored timer and a later reading shows t
 })
 
 test('[Success] When: a start re-arms the stored timer and a later start follows ; Should: keep its use and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
-  const { prompts, clock, restart } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock, restart } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
   await restart()
@@ -1232,7 +1339,6 @@ test('[Success] When: a start re-arms the stored timer and a later start follows
 })
 
 test('[Success] When: a reading arms the timer and a start follows with no reading ; Should: keep the use it armed with and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure, restart } = await timer($, on, { windows: [] })
 
   await measure(80, resetIn(HOUR))
@@ -1244,7 +1350,6 @@ test('[Success] When: a reading arms the timer and a start follows with no readi
 })
 
 test('[Success] When: the wake re-arms for the same reset and a start follows with no reading ; Should: keep the use it re-armed with and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
   const { prompts, clock, measure, restart } = await timer($, on, { windows })
 
@@ -1260,7 +1365,6 @@ test('[Success] When: the wake re-arms for the same reset and a start follows wi
 })
 
 test('a clear cancels the timer', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure } = await timer($, on)
 
   await measure(80, resetIn(HOUR))
@@ -1271,7 +1375,6 @@ test('a clear cancels the timer', async ($, on) => {
 })
 
 test('another end keeps the timer', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure } = await timer($, on)
 
   await measure(80, resetIn(HOUR))
@@ -1283,12 +1386,7 @@ test('another end keeps the timer', async ($, on) => {
 
 test('a stored forecast loads at session start', async ($, on) => {
   const limit = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [limit])
-  mock.store(on, { forecast: { five_hour: { at: NOW - 60_000, used: 81, resetsAt: limit.resetsAt, rate: 1 / HOUR } } })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await simulate($, on, { 'session.usage': usage(10, [limit]) }, { stored: { forecast: { five_hour: { at: NOW - 60_000, used: 81, resetsAt: limit.resetsAt, rate: 1 / HOUR } } } })
 
   const { text } = await run($)
 
@@ -1296,18 +1394,7 @@ test('a stored forecast loads at session start', async ($, on) => {
 })
 
 test('a broken stored forecast is ignored and logged', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }])
-  mock.store(on, { forecast: 'x' })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }]) }, { stored: { forecast: 'x' } })
 
   const { text } = await run($)
 
@@ -1316,42 +1403,23 @@ test('a broken stored forecast is ignored and logged', async ($, on) => {
 })
 
 test('[Success] When: the stored burst samples are not samples ; Should: log them as unreadable and start empty', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  mock.store(on, { samples: 'x' })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, []) }, { stored: { samples: 'x' } })
 
   expect(logs).toContain('headroom: its stored burst samples are unreadable: "x"')
 })
 
 test('[Success] When: a stored value cannot be read at start ; Should: log it and start from the default', async ($, on) => {
-  const logs: string[] = []
   const failing = { key: '' }
+  const { logs } = await simulate($, on, {
+    'session.usage': usage(10, []),
+    'store.get': (_, e) => {
+      if (e.key === failing.key) {
+        return { deny: 'disk down' }
+      }
 
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
+      return { value: undefined }
+    },
   })
-  on('store.get', (_, e) => {
-    if (e.key === failing.key) {
-      return { deny: 'disk down' }
-    }
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   for (const row of [
     {
@@ -1379,19 +1447,11 @@ test('[Success] When: a stored value cannot be read at start ; Should: log it an
 })
 
 test('[Success] When: the stored forecast is not a map of forecasts ; Should: log it as unreadable', async ($, on) => {
-  const logs: string[] = []
   const stored: { value: unknown } = { value: undefined }
-
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
+  const { logs } = await simulate($, on, {
+    'session.usage': usage(10, []),
+    'store.get': (_, e) => ({ value: e.key === 'forecast' ? stored.value : undefined }),
   })
-  on('store.get', (_, e) => ({ value: e.key === 'forecast' ? stored.value : undefined }))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   for (const row of [
     {
@@ -1424,18 +1484,7 @@ test('[Success] When: the stored forecast is not a map of forecasts ; Should: lo
 })
 
 test('an empty stored forecast is not reported as unreadable', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  mock.store(on, { forecast: {} })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, []) }, { stored: { forecast: {} } })
 
   expect(logs.filter(line => line.includes('unreadable'))).toEqual([])
 })
@@ -1444,25 +1493,20 @@ const MIN = 60_000
 const R5 = resetIn(2.5 * HOUR)
 
 const startWith = async ($: Engine, on: On, live: { context: number; used: number }, stored?: Record<string, unknown>) => {
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: {
-      startedAt: NOW,
-      context: { window: 1_000_000, percent: live.context },
-      rateLimits: [{ kind: 'five_hour', percentUsed: live.used, resetsAt: R5 }],
+  const { clock, logs, store } = await simulate(
+    $,
+    on,
+    {
+      'session.usage': () => ({
+        value: {
+          startedAt: NOW,
+          context: { window: 1_000_000, percent: live.context },
+          rateLimits: [{ kind: 'five_hour', percentUsed: live.used, resetsAt: R5 }],
+        },
+      }),
     },
-  }))
-  const store: Record<string, unknown> = { ...stored }
-  on('store.get', (_, e) => ({ value: store[e.key] }))
-  on('store.set', (_, e) => {
-    store[e.key] = e.value
-
-    return { value: undefined }
-  })
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    { stored },
+  )
   const tool = async (context: number, used: number, after = 0) => {
     live.context = context
     live.used = used
@@ -1471,7 +1515,7 @@ const startWith = async ($: Engine, on: On, live: { context: number; used: numbe
     return $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: `t${context}-${used}` })
   }
 
-  return { store, tool }
+  return { store, logs, tool }
 }
 
 const SPIKE_SAMPLES = { five_hour: { resetsAt: R5, samples: [{ at: NOW - 10 * MIN, used: 20 }] } }
@@ -1520,8 +1564,7 @@ test('a new session tells its own context burst', async ($, on) => {
 test('[Success] When: one reading at 10% and then three parallel tool results at 30% ; Should: tell one context burst line with the right tool-call count', async ($, on) => {
   const fill = { now: 10 }
 
-  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] } }))
-  await harness($, on)
+  await harness($, on, { 'session.usage': () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] } }) })
   await toolResult($, 't1')
   fill.now = 30
 
@@ -1532,7 +1575,6 @@ test('[Success] When: one reading at 10% and then three parallel tool results at
 
 test('[Success] When: one reading throws while two more wait ; Should: run the next readings and pass the error to the caller', async ($, on) => {
   const gets = { held: 0 }
-  const logs: string[] = []
 
   on('state.get', (_, e, next) => {
     if (e.key !== 'held') {
@@ -1543,13 +1585,7 @@ test('[Success] When: one reading throws while two more wait ; Should: run the n
 
     return gets.held === 1 ? { deny: 'disk busy' } : next(e)
   })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  usage(on, 50, [])
-  await harness($, on)
+  const { logs } = await harness($, on, { 'session.usage': usage(50, []) })
 
   const ran = await Promise.all([toolResult($, 't1'), toolResult($, 't2'), toolResult($, 't3')])
 
@@ -1558,9 +1594,7 @@ test('[Success] When: one reading throws while two more wait ; Should: run the n
 })
 
 test('[Success] When: a stored margin holds the 7d level at a restart ; Should: keep it warm', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
-  await start(on, $, { burst: { latches: {}, held: { seven_day: 'warm' } } })
+  await simulate($, on, { 'session.usage': usage(10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }]) }, { stored: { burst: { latches: {}, held: { seven_day: 'warm' } } } })
 
   const { text } = await run($)
 
@@ -1568,9 +1602,7 @@ test('[Success] When: a stored margin holds the 7d level at a restart ; Should: 
 })
 
 test('[Success] When: no margin is stored at a restart ; Should: drop the 7d level to ok', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
-  await start(on, $, { burst: { latches: {}, held: {} } })
+  await simulate($, on, { 'session.usage': usage(10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }]) }, { stored: { burst: { latches: {}, held: {} } } })
 
   const { text } = await run($)
 
@@ -1580,26 +1612,22 @@ test('[Success] When: no margin is stored at a restart ; Should: drop the 7d lev
 test('a failed store write is tried again on the next reading', async ($, on) => {
   const writes: unknown[] = []
   const fill = { fails: true }
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: R5 }])
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'burst') {
-      writes.push(e.value)
+  const { logs } = await simulate($, on, {
+    'session.usage': usage(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: R5 }]),
+    'store.set': (_, e) => {
+      if (e.key === 'burst') {
+        writes.push(e.value)
 
-      if (fill.fails) {
-        fill.fails = false
-        throw new Error('disk busy')
+        if (fill.fails) {
+          fill.fails = false
+
+          return { deny: 'disk busy' }
+        }
       }
-    }
 
-    return { value: undefined }
+      return { value: undefined }
+    },
   })
-  on('ui.log', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -1608,16 +1636,11 @@ test('a failed store write is tried again on the next reading', async ($, on) =>
   await result('t3')
 
   expect(writes).toHaveLength(2)
+  expect(logs.filter(text => text.includes('the burst state could not be stored') && text.includes('disk busy'))).toHaveLength(1)
 })
 
 test('a broken stored burst state is ignored and logged', async ($, on) => {
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  await startWith($, on, { context: 30, used: 1 }, { burst: { latches: 'x' } })
+  const { logs } = await startWith($, on, { context: 30, used: 1 }, { burst: { latches: 'x' } })
 
   expect(logs).toContain('headroom: its stored burst state is unreadable: {"latches":"x"}')
 })
@@ -1677,6 +1700,7 @@ const warmA = (context: string, began: string, until: number) =>
 type NoteRow = { name: string; options: PluginOptions; steps: Step[]; expected: AgentReportResult[]; fail: { logs: string[] } | undefined }
 
 describe('the resume note', () => {
+  const subjects = ['headroom: the implementer', 'headroom: the resume note']
   const rows: NoteRow[] = [
     {
       name: '[Success] When: an implementer reports to the main conversation with a warm cache ; Should: append its warm note after a blank line',
@@ -2005,45 +2029,38 @@ describe('the resume note', () => {
       steps: [{ list: 'broken' }, { edit: A }, { report: toMain(A) }],
       expected: [{ text: 'done' }],
       fail: {
-        logs: ['headroom: the implementer could not be recorded: HooksError: no implementation for agent.list', 'headroom: the resume note could not be made: HooksError: no implementation for agent.list'],
+        logs: ['headroom: the implementer could not be recorded: HooksError: headroom: $.agent.list: list down', 'headroom: the resume note could not be made: HooksError: headroom: $.agent.list: list down'],
       },
     },
   ]
 
   for (const row of rows) {
     test(row.name, { options: row.options }, async ($, on) => {
-      const clock = mock.clock(on, { now: NOW })
       const listed: { now: AgentInfo[] | 'broken' } = { now: [] }
       const ran: string[] = []
-      const logs: string[] = []
       const consumes = { next: false }
       const got: AgentReportResult[] = []
       const edits: string[] = []
       const counted = { lists: 0 }
-
-      on('agent.list', () => {
-        counted.lists += 1
-
-        if (listed.now === 'broken') {
-          throw new Error('list down')
-        }
-
-        return { value: listed.now }
-      })
       const answers: { next: ToolCallResult } = { next: { result: {} } }
 
-      on('tool.call', (_, e) => {
-        ran.push(e.tool_use_id ?? e.tool)
+      const { clock, logs } = await simulate($, on, {
+        'agent.list': () => {
+          counted.lists += 1
 
-        return answers.next
-      })
-      on('agent.report', (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }))
-      on('ui.log', (_, e) => {
-        logs.push(e.text)
+          if (listed.now === 'broken') {
+            return { deny: 'list down' }
+          }
 
-        return { value: undefined }
+          return { value: listed.now }
+        },
+        'tool.call': (_, e) => {
+          ran.push(e.tool_use_id ?? e.tool)
+
+          return answers.next
+        },
+        'agent.report': (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }),
       })
-      await start(on, $)
 
       for (const [i, step] of row.steps.entries()) {
         if ('list' in step) {
@@ -2075,7 +2092,7 @@ describe('the resume note', () => {
 
       expect(ran).toEqual(edits)
       expect(got).toEqual(row.expected)
-      expect(logs).toEqual(row.fail?.logs ?? [])
+      expect(about(logs, subjects)).toEqual(row.fail?.logs ?? [])
     })
   }
 })
@@ -2101,6 +2118,7 @@ type TickRow = { name: string; options: PluginOptions; steps: TickStep[]; segmen
 const LEFT_3M12 = { lastRequest: { at: NOW - 108_000, model: 'claude-opus-5-5', cacheTtl: '5m' as const } }
 
 describe('the resume segment over time', () => {
+  const subjects = ['headroom: the implementer', 'headroom: the resume note', 'headroom: the resumed agent', 'headroom: the band', 'headroom: the tool call']
   const rows: TickRow[] = [
     {
       name: '[Success] When: the bound of the idle implementer crosses two minutes ; Should: redraw the band once at each, one minute lower',
@@ -2406,9 +2424,7 @@ describe('the resume segment over time', () => {
 
   for (const row of rows) {
     test(row.name, { options: row.options }, async ($, on) => {
-      const clock = mock.clock(on, { now: NOW })
       const listed: { now: AgentInfo[] } = { now: [] }
-      const logs: string[] = []
       const seen: (string | null)[] = []
       const drawn = { count: 0 }
       const refused: { event: string; key: string }[] = []
@@ -2426,12 +2442,8 @@ describe('the resume segment over time', () => {
         }
       }
 
-      on('agent.list', () => ({ value: listed.now }))
       const answers: { next: ToolCallResult } = { next: { result: {} } }
 
-      on('tool.call', () => answers.next)
-      on('agent.report', (_, e) => ({ text: e.text }))
-      on('session.end', () => ({ sessionId: 's1' }))
       on('state.set', async (_, e, next) => {
         if (refused.some(one => one.event === 'state.set' && one.key === e.key)) {
           return { deny: `${e.key} down` }
@@ -2475,18 +2487,16 @@ describe('the resume segment over time', () => {
 
         return result
       })
-      on('ui.log', (_, e) => {
-        logs.push(e.text)
-
-        return { value: undefined }
-      })
       on('ui.render', ($, e) => {
         drawn.count += 1
         const { Text } = $.ui.resolve(e)
 
         return <Text>engine</Text>
       })
-      await start(on, $)
+      const { clock, logs } = await simulate($, on, {
+        'agent.list': () => ({ value: listed.now }),
+        'tool.call': () => answers.next,
+      })
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
       for (const [i, step] of row.steps.entries()) {
         if ('failAt' in step) {
@@ -2523,7 +2533,7 @@ describe('the resume segment over time', () => {
       }
 
       expect(seen).toEqual(row.segments)
-      expect(logs).toEqual(row.fail?.logs ?? [])
+      expect(about(logs, subjects)).toEqual(row.fail?.logs ?? [])
       expect(drawn.count).toBe(row.draws)
       await band.unmount()
     })
@@ -2533,11 +2543,11 @@ describe('the resume segment over time', () => {
 test('[Success] When: the command reports an odd window ; Should: print its current line', async ($, on) => {
   const shown: { limit: SessionRateLimit | undefined } = { limit: undefined }
 
-  mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent: 10 }, rateLimits: shown.limit ? [shown.limit] : [] },
-  }))
-  await start(on, $)
+  await simulate($, on, {
+    'session.usage': () => ({
+      value: { startedAt: NOW, context: { window: 1_000_000, percent: 10 }, rateLimits: shown.limit ? [shown.limit] : [] },
+    }),
+  })
 
   for (const row of [
     {
@@ -2559,9 +2569,7 @@ test('[Success] When: the command reports an odd window ; Should: print its curr
 })
 
 test('[Success] When: the command reports no context figure and no windows ; Should: print only the two bare lines', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, undefined, [])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(undefined, []) })
 
   const { text } = await run($)
 
@@ -2594,4 +2602,884 @@ test('[Success] When: a pace hit asks before a tool call ; Should: give the reas
   await call('a')
 
   expect(asked[0]).toContain('headroom: 5h pace hot +62%, out in 35m:')
+})
+
+const CFG = '/cfg'
+const STATE_FILE = `${CFG}/headroom/state.json`
+const PUBLISHED_FILE = `${CFG}/headroom/headroom.json`
+const MINUTE = 60_000
+const SHARED = ['headroom: the shared file']
+const RECORD = `${CFG}/sessions/4242.json`
+
+const stored = (files: Files): Shared | null => {
+  const parsed = parseShared(files[STATE_FILE]?.text ?? '')
+
+  return parsed.kind === 'ok' ? parsed.doc : null
+}
+
+const entry = (ageMs: number, extra: Partial<SessionEntry> = {}): SessionEntry => ({
+  pid: 4242,
+  procStart: '98765',
+  cwd: '/work',
+  startedAt: new Date(NOW - HOUR).toISOString(),
+  aliveAt: new Date(NOW - ageMs).toISOString(),
+  updatedAt: new Date(NOW - ageMs).toISOString(),
+  state: 'idle',
+  context: { percent: 10, tokens: 100_000, window: 1_000_000, level: 'ok', fresh: null, burst: false },
+  cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
+  ...extra,
+})
+
+const record = (files: Files, pid: number, sessionId: string): void => {
+  putFile(files, `${CFG}/sessions/${pid}.json`, JSON.stringify({ pid, sessionId, procStart: '98765', startedAt: NOW - HOUR }))
+}
+
+const seed = (files: Files, sessions: Record<string, SessionEntry>): void => {
+  putFile(files, STATE_FILE, JSON.stringify({ version: 1, writer: '1.2.0', account: { windows: {} }, sessions, history: {} }))
+}
+
+type Sharing = {
+  days?: number
+  refuseWrites?: boolean
+  stored?: Record<string, unknown>
+  env?: Record<string, string>
+  hookEnv?: Record<string, string>
+  manifest?: string
+}
+
+const aliveAtOf = (text: string | undefined): string | undefined => {
+  const parsed = parseShared(text ?? '')
+
+  return parsed.kind === 'ok' ? parsed.doc.sessions['sess-1']?.aliveAt : undefined
+}
+
+const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
+  const counted = { writes: 0, changes: 0, reads: 0, settings: 0, usages: 0 }
+  const who = { id: 'sess-1' }
+  const live = {
+    percent: 30 as number | undefined,
+    limits: [] as SessionRateLimit[],
+    startedAt: NOW - HOUR,
+    isUsageDown: false,
+    isIdDown: false,
+    isHookEnvDown: false,
+    isRecordTorn: false,
+    refused: [] as string[],
+  }
+  const disk = diskOf(files, extra.manifest)
+  const { hookEnv = { CLAUDE_PID: '4242' } } = extra
+  const { clock, logs } = await simulate(
+    $,
+    on,
+    {
+      'process.hookEnv': () => (live.isHookEnvDown ? { deny: 'env down' } : { value: hookEnv }),
+      'session.id': () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }),
+      'settings.read': () => {
+        counted.settings += 1
+
+        return { value: { cleanupPeriodDays: extra.days } }
+      },
+      'fs.read': ($, e, next) => {
+        if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
+          counted.reads += 1
+        }
+
+        if (live.refused.includes(e.path)) {
+          return { deny: 'busy' }
+        }
+
+        if (live.isRecordTorn && e.path === RECORD) {
+          return { value: '{"pid": 42' }
+        }
+
+        return disk['fs.read']($, e, next)
+      },
+      'fs.write': ($, e, next) => {
+        if (e.path === STATE_FILE) {
+          counted.writes += 1
+          counted.changes += aliveAtOf(files[e.path]?.text) === aliveAtOf(e.text) && files[e.path] !== undefined ? 1 : 0
+        }
+
+        if (extra.refuseWrites === true && e.path === STATE_FILE) {
+          return { deny: 'disk full' }
+        }
+
+        return disk['fs.write']($, e, next)
+      },
+      'session.usage': () => {
+        counted.usages += 1
+
+        return live.isUsageDown
+          ? { deny: 'usage down' }
+          : { value: { startedAt: live.startedAt, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } }
+      },
+    },
+    { files, stored: extra.stored, env: extra.env ?? { CLAUDE_CONFIG_DIR: CFG } },
+  )
+
+  return {
+    logs,
+    counted,
+    who,
+    clock,
+    live,
+    tool: async (percent: number, used: number, after = 0) => {
+      live.percent = percent
+      live.limits = [{ kind: 'five_hour', percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
+      await clock.advance(after)
+
+      return $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: `t${percent}-${used}-${after}` })
+    },
+    measure: (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
+      $.session.measure({ context: { window: 1_000_000, tokens: (percent ?? 0) * 10_000, percent }, rateLimits, changed: ['context'] }),
+    end: (reason: 'clear' | 'resume' | 'other') => $.session.end({ reason, sessionId: who.id, resume: { id: who.id } }),
+  }
+}
+
+const FIVE = (used: number): SessionRateLimit[] => [{ kind: 'five_hour', percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
+
+test('[Success] When: the first measure arrives ; Should: write the session, the windows and the writer, then publish the same text', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+
+  expect(stored(files)).toMatchObject({
+    version: 1,
+    writer: '1.2.0',
+    account: { windows: { five_hour: { used: 30, resetsAt: resetIn(2.5 * HOUR), atReset: null, rate: null, pace: null, level: null, outAt: null, burst: null } } },
+    sessions: {
+      'sess-1': {
+        pid: 4242,
+        procStart: '98765',
+        cwd: '/work',
+        startedAt: new Date(NOW - HOUR).toISOString(),
+        aliveAt: new Date(NOW).toISOString(),
+        state: 'idle',
+        context: { percent: 30, tokens: 300_000, window: 1_000_000, level: 'ok', fresh: null, burst: false },
+        cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
+      },
+    },
+  })
+  expect(files[PUBLISHED_FILE]?.text).toBe(files[STATE_FILE]?.text)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a second measure keeps the same whole points ; Should: write nothing', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await measure(30, FIVE(30.6))
+
+  expect(counted.writes).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a window moves from 30% to 31% ; Should: write the new point', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock, logs } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await clock.advance(1000)
+  await measure(30, FIVE(31))
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(31)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the context level changes ; Should: write the new level', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files)
+
+  await measure(40)
+  await measure(50)
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.sessions['sess-1']?.context.level).toBe('warm')
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session starts waiting on the person ; Should: write the waiting state', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+
+  expect(stored(files)?.sessions['sess-1']?.state).toBe('waiting')
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+const setFive = (files: Files, used: number, updatedAt: number): void => {
+  const doc = stored(files)
+  const five = doc?.account.windows.five_hour
+
+  if (doc !== null && five !== undefined) {
+    putFile(files, STATE_FILE, JSON.stringify({ ...doc, account: { windows: { five_hour: { ...five, used, updatedAt: new Date(updatedAt).toISOString() } } } }))
+  }
+}
+
+test('[Success] When: a measure writes a window ; Should: stamp the window with the clock of the writer', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  await clock.advance(1000)
+  await measure(30, FIVE(30))
+
+  expect(stored(files)?.account.windows.five_hour?.updatedAt).toBe(new Date(NOW + 1000).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: an idle session at 40 beats over a newer file window at 60 ; Should: leave the window at 60', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live, logs } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 60, NOW + 30_000)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(60)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: an idle session at 40 beats over a file window at 30 ; Should: leave the window at 30', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live, logs } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 30, NOW - 30_000)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the state changes while the file window is at 30 and the session read 40 ; Should: leave the window at 30', async ($, on) => {
+  const files: Files = {}
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 30, NOW - 30_000)
+  await $.session.state({ status: 'busy' })
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entry 151 s behind the newest', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  record(files, 9001, 'late')
+  record(files, 9002, 'fresh')
+  seed(files, { late: entry(151_000, { pid: 9001 }), fresh: entry(149_000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['fresh', 'sess-1'])
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the record of an entry does not exist ; Should: remove that entry on the beat and log nothing', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  record(files, 9002, 'kept')
+  seed(files, { ghost: entry(1000, { pid: 9001 }), kept: entry(1000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['kept', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: the record read of another live session is refused once ; Should: keep that entry on the beat and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs, live } = await sharing($, on, files)
+
+  record(files, 9002, 'live')
+  seed(files, { live: entry(1000, { pid: 9002 }) })
+  live.refused = [`${CFG}/sessions/9002.json`]
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not judge the entry of live: HooksError: headroom: $.fs.read: busy'])
+})
+
+test('[Fail] When: the record of another live session is half written at a beat ; Should: keep that entry, log one line and drop nothing at the next beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  putFile(files, `${CFG}/sessions/9002.json`, '{"pid": 9002, "sessionId": "li')
+  seed(files, { live: entry(1000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+
+  record(files, 9002, 'live')
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not judge the entry of live: SyntaxError: JSON Parse error: Unterminated string'])
+})
+
+test('[Success] When: a record names another session ; Should: remove that entry on the beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  record(files, 9001, 'someone-else')
+  seed(files, { reused: entry(1000, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: every entry is a day old and cleanupPeriodDays is 1 ; Should: remove the other entry and keep its own', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files, { days: 1 })
+
+  record(files, 9001, 'old')
+  seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: every entry is a day old and cleanupPeriodDays is 30 ; Should: keep the other entry', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files, { days: 30 })
+
+  record(files, 9001, 'old')
+  seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['old', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session ends for another reason ; Should: remove its entry and stop the heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, counted, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  const after = counted.writes
+
+  await clock.advance(5 * MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual([])
+  expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session is cleared ; Should: remove the old entry, keep the heartbeat and write the new id at its next write', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await end('clear')
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual([])
+
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
+  expect(stored(files)?.sessions['sess-2']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: the disk refuses every write ; Should: answer every hook as before and log one line per failure', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files, { refuseWrites: true })
+
+  await measure(30, FIVE(30))
+  await measure(30, FIVE(31))
+
+  expect(about(logs, SHARED)).toHaveLength(2)
+  expect(files[PUBLISHED_FILE]).toBeUndefined()
+})
+
+test('[Success] When: no measure has run ; Should: touch and read no file before the first beat, then write the entry', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files)
+
+  await clock.advance(MINUTE - 1)
+
+  expect([counted.writes, counted.reads, about(logs, SHARED)]).toEqual([0, 0, []])
+
+  await clock.advance(1)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: an idle session runs with no measure ; Should: have its entry after 60 s', async ($, on) => {
+  const files: Files = {}
+  const { clock, logs } = await sharing($, on, files)
+
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session is resumed under a new id ; Should: keep the heartbeat and write the new id at the next beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await end('resume')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: session.start runs a second time ; Should: keep one heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(MINUTE)
+
+  expect(counted.writes).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: an idle session ends for another reason ; Should: stop the heartbeat it started at start', async ($, on) => {
+  const files: Files = {}
+  const { end, clock, counted, logs } = await sharing($, on, files)
+
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+
+  await end('other')
+  const after = counted.writes
+
+  await clock.advance(5 * MINUTE)
+
+  expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a new session writes ; Should: take startedAt from the session usage', async ($, on) => {
+  const files: Files = {}
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.startedAt = NOW - 2 * HOUR
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a new id writes after a clear ; Should: take startedAt from the new session usage', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who, live, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('clear')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  live.startedAt = NOW + 5018
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5018).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a new id writes after a resume ; Should: take startedAt from the new session usage', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who, live, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('resume')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  live.startedAt = NOW - 3 * HOUR
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW - 3 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: session.start runs a second time and the session writes again ; Should: keep startedAt from the session usage', async ($, on) => {
+  const files: Files = {}
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.startedAt = NOW - 2 * HOUR
+  await measure(30)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
+  const files: Files = {}
+  const { tool, logs } = await sharing($, on, files)
+
+  await tool(30, 1)
+  await tool(41, 1)
+
+  expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: 41, burst: true })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: only a usage burst goes out ; Should: write once more with the same points', async ($, on) => {
+  const files: Files = {}
+  const burst = { latches: { five_hour: { isOn: true, belowSince: null, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
+  const samples = { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } }
+  const { tool, counted, logs } = await sharing($, on, files, { stored: { burst, samples } })
+
+  await tool(30, 30)
+  await tool(30, 30, 21 * MINUTE)
+  const before = counted.changes
+
+  await tool(30, 30, 6 * MINUTE)
+
+  expect([before, counted.changes]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a limit has no reset time or an unknown kind ; Should: write no window and no extra write', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(30, [{ kind: 'spend_limit', percentUsed: 5, resetsAt: resetIn(HOUR) }])
+  await measure(30, [{ kind: 'spend_limit', percentUsed: 9, resetsAt: resetIn(HOUR) }])
+
+  expect(counted.writes).toBe(1)
+
+  await measure(30, [{ kind: 'five_hour', percentUsed: 30 }])
+
+  expect(stored(files)?.account.windows).toEqual({})
+  expect(counted.writes).toBe(2)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: no context figure is known ; Should: write null for the percent and the tokens', async ($, on) => {
+  const files: Files = {}
+  const { clock, logs } = await sharing($, on, files)
+
+  await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [], changed: ['context'] })
+  await clock.settle()
+
+  expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: null, tokens: null, window: 1_000_000 })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: two measures run and 60 s pass ; Should: beat once', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, counted, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(40)
+  await measure(50)
+  const before = counted.writes
+
+  await clock.advance(MINUTE)
+
+  expect(counted.writes).toBe(before + 1)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session ended for another reason and a measure follows ; Should: start the heartbeat again', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the record holds a number procStart ; Should: copy it as text', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files)
+
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', procStart: 12345 }))
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: '12345' })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the record has no procStart ; Should: write a null procStart', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files)
+
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1' }))
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the record is JSON null or text ; Should: still write with a null procStart', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  putFile(files, RECORD, 'null')
+  await measure(30)
+  await clock.advance(1000)
+  putFile(files, RECORD, '"x"')
+  await measure(31, FIVE(31))
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: no folder variable is set ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { env: {} })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: no folder variable is set and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { env: {} })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
+})
+
+test('[Fail] When: plugin.json has no version and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { manifest: '{}' })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
+})
+
+test('[Success] When: two measures write ; Should: read the Claude Code record once', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(50)
+
+  expect([counted.writes, counted.reads]).toEqual([2, 2])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: CLAUDE_PID is missing and two measures run ; Should: write nothing and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await measure(30)
+  await measure(50)
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing and session.start runs again ; Should: start no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted } = await sharing($, on, files, { hookEnv: {} })
+
+  await clock.advance(MINUTE)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+})
+
+test('[Success] When: the Claude Code record does not exist ; Should: write a null procStart and keep the heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  delete files[RECORD]
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBeNull()
+
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: hookEnv refuses once, then answers ; Should: log one line, then write the entry', async ($, on) => {
+  const files: Files = {}
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.isHookEnvDown = true
+  await measure(30)
+  live.isHookEnvDown = false
+  await measure(31)
+
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: HooksError: headroom: $.process.hookEnv: env down'])
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+})
+
+test('[Fail] When: the record read gives half-written text once ; Should: write a null procStart, then the record value at the next write', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live, logs } = await sharing($, on, files)
+
+  live.isRecordTorn = true
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBeNull()
+
+  live.isRecordTorn = false
+  await clock.advance(1000)
+  await measure(30, FIVE(31))
+
+  expect(stored(files)?.sessions['sess-1']?.procStart).toBe('98765')
+  expect(about(logs, SHARED)).toHaveLength(1)
+})
+
+test('[Fail] When: plugin.json has no version ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { manifest: '{}' })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
+})
+
+test('[Fail] When: the session id cannot be read ; Should: answer the hook and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs, live } = await sharing($, on, files)
+
+  live.isIdDown = true
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(logs.filter(line => line.startsWith('headroom: the shared file could not be updated'))).toHaveLength(1)
+})
+
+test('[Fail] When: the usage read fails at the heartbeat ; Should: log the heartbeat and beat again', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs, live } = await sharing($, on, files)
+
+  await measure(30)
+  live.isUsageDown = true
+  await clock.advance(MINUTE)
+  live.isUsageDown = false
+  await clock.advance(MINUTE)
+
+  expect(logs.filter(line => line.startsWith('headroom: the shared file heartbeat failed'))).toHaveLength(1)
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + 2 * MINUTE).toISOString())
+})
+
+test('[Success] When: a session ends that never wrote ; Should: touch no file', async ($, on) => {
+  const files: Files = {}
+  const { end, counted, logs } = await sharing($, on, files)
+
+  await end('other')
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: several measures run ; Should: read the record and the manifest once and the settings only at a beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(31)
+  await measure(32)
+
+  expect([counted.reads, counted.settings]).toEqual([2, 0])
+
+  await clock.advance(MINUTE)
+
+  expect(counted.settings).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the session ends twice ; Should: remove its entry once', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, counted, logs } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  const after = counted.writes
+
+  await end('other')
+
+  expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: a window reset time moves with the same points ; Should: write the new reset time', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock, logs } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await clock.advance(1000)
+  await measure(30, [{ kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(5 * HOUR) }])
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.account.windows.five_hour?.resetsAt).toBe(resetIn(5 * HOUR))
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: the usage read fails after a state change ; Should: answer the hook and log one line', async ($, on) => {
+  const files: Files = {}
+  const { logs, live, counted } = await sharing($, on, files)
+
+  live.isUsageDown = true
+  const result = await $.session.state({ status: 'busy' })
+
+  expect(result).toEqual({ status: 'busy' })
+  expect(counted.writes).toBe(0)
+  expect(logs.filter(line => line.startsWith('headroom: the shared file could not be updated'))).toHaveLength(1)
 })
