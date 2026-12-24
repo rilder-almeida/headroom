@@ -3216,6 +3216,36 @@ test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log on
   expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
 })
 
+test('[Fail] When: no folder variable is set and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { env: {} })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
+})
+
+test('[Fail] When: plugin.json has no version and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files, { manifest: '{}' })
+
+  await clock.advance(3 * MINUTE)
+
+  expect([counted.writes, counted.usages]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
+})
+
+test('[Success] When: two measures write ; Should: read the Claude Code record once', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(50)
+
+  expect([counted.writes, counted.reads]).toEqual([2, 2])
+})
+
 test('[Fail] When: CLAUDE_PID is missing and two measures run ; Should: write nothing and log one line', async ($, on) => {
   const files: Files = {}
   const { measure, counted, logs } = await sharing($, on, files, { hookEnv: {} })
