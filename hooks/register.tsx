@@ -526,7 +526,6 @@ const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<voi
 
 const leave = async ($: EngineInterface, config: Ladders, known: Facts, id: string): Promise<void> => {
   lastShot = ''
-  lastWindows = ''
   await commitShared(
     $,
     known.paths,

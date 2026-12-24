@@ -2992,6 +2992,18 @@ test('[Success] When: the first session of the process writes ; Should: take the
   expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
 })
 
+test('[Success] When: the session ends for another reason and writes again ; Should: keep the startedAt of the record', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('other')
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
+})
+
 test('[Success] When: a new id writes after a clear ; Should: take the time of the clear as startedAt', async ($, on) => {
   const files: Files = {}
   const { measure, end, clock, who } = await sharing($, on, files)
