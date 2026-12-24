@@ -1171,6 +1171,16 @@ test('a failed wake is logged', async ($, on) => {
   expect(logs.some(text => text.includes('wake failed'))).toBe(true)
 })
 
+test('[Success] When: the wake prompt enters ; Should: log no wake line', async ($, on) => {
+  const { clock, logs, measure, prompts } = await timer($, on)
+
+  await measure(80, resetIn(HOUR))
+  await clock.advance(HOUR + 60_000)
+
+  expect(prompts).toHaveLength(1)
+  expect(logs.filter(text => text.startsWith('headroom: wake'))).toEqual([])
+})
+
 test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug', async ($, on) => {
   const { clock, logs, measure } = await timer($, on, { drop: 'host gone' })
 
