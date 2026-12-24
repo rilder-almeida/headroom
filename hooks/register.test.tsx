@@ -2833,6 +2833,16 @@ const setFive = (files: Files, used: number, updatedAt: number): void => {
   }
 }
 
+test('[Success] When: a measure writes a window ; Should: stamp the window with the clock of the writer', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  await clock.advance(1000)
+  await measure(30, FIVE(30))
+
+  expect(stored(files)?.account.windows.five_hour?.updatedAt).toBe(new Date(NOW + 1000).toISOString())
+})
+
 test('[Success] When: an idle session at 40 beats over a newer file window at 60 ; Should: leave the window at 60', async ($, on) => {
   const files: Files = {}
   const { measure, clock, live } = await sharing($, on, files)
