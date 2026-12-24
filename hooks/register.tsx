@@ -449,14 +449,13 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
   const days = await $.settings.read({ key: 'cleanupPeriodDays' })
 
   return async (entry: SessionEntry, id: string): Promise<boolean> => {
-    const record = await recordOf($, known.paths, entry.pid).catch((error: unknown) => {
-      $.ui.log(`${NOTE} drops ${id}: its Claude Code record could not be read: ${String(error)}`, { to: 'debug' })
-
-      return null
-    })
+    if (!(await $.fs.exists(`${known.paths.root}/sessions/${entry.pid}.json`))) {
+      return true
+    }
 
     return (
-      fieldOf(record, 'sessionId') !== id || (typeof days === 'number' && now - Date.parse(entry.aliveAt) > days * DAY)
+      fieldOf(await recordOf($, known.paths, entry.pid), 'sessionId') !== id ||
+      (typeof days === 'number' && now - Date.parse(entry.aliveAt) > days * DAY)
     )
   }
 }

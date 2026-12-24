@@ -2664,6 +2664,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
     isIdDown: false,
     isHookEnvDown: false,
     isRecordTorn: false,
+    refused: [] as string[],
   }
   const disk = diskOf(files, extra.manifest)
   const { hookEnv = { CLAUDE_PID: '4242' } } = extra
@@ -2681,6 +2682,10 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
       'fs.read': ($, e, next) => {
         if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
           counted.reads += 1
+        }
+
+        if (live.refused.includes(e.path)) {
+          return { deny: 'busy' }
         }
 
         if (live.isRecordTorn && e.path === RECORD) {
@@ -2871,7 +2876,7 @@ test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entr
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
 })
 
-test('[Success] When: the record of an entry cannot be read ; Should: remove that entry on the beat and log why', async ($, on) => {
+test('[Success] When: the record of an entry does not exist ; Should: remove that entry on the beat and log nothing', async ($, on) => {
   const files: Files = {}
   const { measure, clock, logs } = await sharing($, on, files)
 
@@ -2881,7 +2886,39 @@ test('[Success] When: the record of an entry cannot be read ; Should: remove tha
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['kept', 'sess-1'])
-  expect(logs.filter(line => line.startsWith('headroom: the shared file drops ghost'))).toHaveLength(1)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: the record read of another live session is refused once ; Should: keep that entry on the beat and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs, live } = await sharing($, on, files)
+
+  record(files, 9002, 'live')
+  seed(files, { live: entry(1000, { pid: 9002 }) })
+  live.refused = [`${CFG}/sessions/9002.json`]
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not judge the entry of live: HooksError: headroom: $.fs.read: busy'])
+})
+
+test('[Fail] When: the record of another live session is half written at a beat ; Should: keep that entry, log one line and drop nothing at the next beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  putFile(files, `${CFG}/sessions/9002.json`, '{"pid": 9002, "sessionId": "li')
+  seed(files, { live: entry(1000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+
+  record(files, 9002, 'live')
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['live', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not judge the entry of live: SyntaxError: JSON Parse error: Unterminated string'])
 })
 
 test('[Success] When: a record names another session ; Should: remove that entry on the beat', async ($, on) => {
