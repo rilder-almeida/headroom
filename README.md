@@ -24,6 +24,7 @@ headroom also tells Claude, at each subagent report, whether it costs less to re
 - [The run-out forecast](#the-run-out-forecast)
 - [The `/headroom` command](#the-headroom-command)
 - [Reset timer](#reset-timer)
+- [The shared state file](#the-shared-state-file)
 - [Configuration](#configuration)
 - [Upgrade to 1.0.0](#upgrade-to-100)
 - [Development](#development)
@@ -335,6 +336,91 @@ Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before
 ## Reset timer
 
 When the 5-hour window passes `wake_at` (75% by default), headroom sets a timer for the reset of that window. One minute after the reset (`wake_delay_seconds`), it sends a prompt with a fresh reading into the session, so that paused work can continue. Set `wake_at` to 0 to turn the timer off.
+
+## The shared state file
+
+Every open headroom session keeps one file current: `$CLAUDE_CONFIG_DIR/headroom/headroom.json`, or else `~/.claude/headroom/headroom.json`. The home folder comes from `HOME`, or else `USERPROFILE`. The file holds the rate-limit windows, one entry per open session, and the last completed windows. A session writes in four cases:
+
+- a window moves one whole point
+- a level or a burst changes
+- the session state changes
+- one minute passes
+
+It never writes on every tool call.
+
+- Times are ISO 8601 in UTC with `Z`. Percents run from 0 to 100 with at most one decimal. Tokens are whole numbers. Rates are percentage points per hour.
+- A field with no value is `null`, never absent, so a reader needs no default.
+- `version` changes only on a breaking change. A new field keeps the version, and a reader ignores the fields it does not know.
+- Only the windows headroom knows appear: `five_hour` and `seven_day`.
+- Each window holds `null` in `atReset`, `rate`, `pace`, `level`, `outAt` and `burst`.
+- Each session holds `null` in `context.fresh` and in every `cache` field.
+
+### Top level
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | integer | the schema version, 1 |
+| `writer` | string | the headroom version that wrote last |
+| `account` | object | the rate-limit windows, shared by every session of the account |
+| `sessions` | object | one entry per open session, keyed by the full session id |
+| `history` | object | the last completed windows of each kind |
+
+### `account.windows.<kind>`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `updatedAt` | time | when a session last wrote this window |
+| `used` | percent | the share used, as Claude Code reported it |
+| `resetsAt` | time | when the window resets. A reader that sees it in the past treats the window as reset with no reading since |
+| `atReset` | percent | the projected use at the reset, `P`; may pass 100 |
+| `rate` | rate | the rate the projection uses |
+| `pace` | integer | the pace in percent, from `P` |
+| `level` | string | `ok`, `warm`, `hot` or `over` |
+| `outAt` | time or null | when the projection reaches 100, if before the reset |
+| `burst` | object or null | while lit: `{ "rate": <rate>, "since": <time> }` |
+
+### `sessions.<id>`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `pid` | integer | the Claude Code process, from `CLAUDE_PID` |
+| `procStart` | string | the process start time as Claude Code's own registry `~/.claude/sessions/<pid>.json` records it. On Linux, it is field 22 of `/proc/<pid>/stat` |
+| `cwd` | string | the session's working folder |
+| `startedAt` | time | when the session started |
+| `aliveAt` | time | the last heartbeat, every minute while the session is open |
+| `updatedAt` | time | the last change of any field below |
+| `state` | string | `SessionState.status` as the API gives it: `busy` (a turn or a background agent runs), `waiting` (a permission prompt or dialog is open), `idle` (waiting for the next message) |
+| `context.percent` | percent | the context fill |
+| `context.tokens` | tokens | the input tokens of the last response |
+| `context.window` | tokens | the model's context window |
+| `context.level` | string | `ok`, `warm`, `hot` or `full` |
+| `context.fresh` | object | where a new session would start: `{ "percent", "tokens" }` |
+| `context.burst` | boolean | whether the context burst is lit |
+| `cache.state` | string | `warm`, `cold` or `active` |
+| `cache.expiresAt` | time or null | when the cache goes cold |
+| `cache.lifetime` | string or null | `5m` or `1h` |
+| `cache.rewrites` | tokens | what the next prompt writes to the cache once it is cold |
+
+### `history.<kind>`
+
+A list of at most 4 entries, oldest first: `{ "resetsAt": <time>, "final": <percent> }`. `final` is the last reading of that window from any session. The rate is `final` over the window length; a reader computes it.
+
+headroom never leaves `headroom.json` half written. If its internal file breaks, headroom sets it aside and writes a fresh one. The history then rebuilds over the next resets.
+
+### Read the file from another tool
+
+Read only `headroom.json`. The other files in its folder belong to headroom and can
+change in any version. headroom replaces `headroom.json` in one step, so a reader
+never finds it half written.
+
+Each open session writes its `aliveAt` every minute. headroom removes the entry of a
+session that ended or crashed within a few minutes. To check an entry yourself, treat
+the session as gone if its `aliveAt` is more than 2 minutes 30 seconds old. Right
+after the machine wakes from sleep, a live session can look gone for up to one
+minute, until its next write.
+
+On Linux, you can also check the process itself:
+`[ "$(awk '{print $22}' /proc/$pid/stat)" = "$procStart" ]`
 
 ## Configuration
 

@@ -91,6 +91,11 @@
 
 Version 1.0.0 renamed the levels and does not read the old keys. Set values again under the new names: `opportunity` to `warm`, `critical` to `hot`, `limit` to `full` (context); `tight` to `warm`, `short` to `hot`, `overrun` to `over` (pace). Example: `context_limit_action` is now `context_full_action`.
 
+## Shared state file
+
+- `$CLAUDE_CONFIG_DIR/headroom/headroom.json`, else `~/.claude/headroom/headroom.json`: the rate-limit windows, one entry per open session, and the last completed windows. Read only this file.
+- A session entry is current while its `aliveAt` is at most 2 minutes 30 seconds old. Each open session writes it every minute.
+
 ## Docs
 
 - [README](https://github.com/rilder-almeida/headroom/blob/main/README.md): the full guide, with a session walkthrough and the run-out forecast method
