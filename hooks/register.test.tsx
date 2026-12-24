@@ -2749,7 +2749,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
     },
     measure: (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
       $.session.measure({ context: { window: 1_000_000, tokens: (percent ?? 0) * 10_000, percent }, rateLimits, changed: ['context'] }),
-    end: (reason: 'clear' | 'other') => $.session.end({ reason, sessionId: who.id, resume: { id: who.id } }),
+    end: (reason: 'clear' | 'resume' | 'other') => $.session.end({ reason, sessionId: who.id, resume: { id: who.id } }),
   }
 }
 
@@ -2981,6 +2981,45 @@ test('[Success] When: no measure has run ; Should: touch no file and start no he
 
   expect(counted.writes).toBe(0)
   expect(logs).toEqual([])
+})
+
+test('[Success] When: the first session of the process writes ; Should: take the startedAt of the record', async ($, on) => {
+  const files: Files = {}
+  const { measure } = await sharing($, on, files)
+
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
+})
+
+test('[Success] When: a new id writes after a clear ; Should: take the time of the clear as startedAt', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('clear')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
+})
+
+test('[Success] When: a new id writes after a resume ; Should: take the time of the resume as startedAt', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await clock.advance(5000)
+  await end('resume')
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await clock.advance(1000)
+  await measure(31)
+
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
 })
 
 test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {

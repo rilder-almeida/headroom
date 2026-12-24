@@ -366,6 +366,7 @@ let lastShot = ''
 let lastWindows = ''
 let beating: { cancel: () => void } | null = null
 let working: SessionEntry['state'] = 'idle'
+let switchedAt: string | null = null
 const written = new Map<string, Facts>()
 
 const fieldOf = (value: unknown, key: string): unknown => (value as Record<string, unknown> | null | undefined)?.[key]
@@ -479,7 +480,7 @@ const shareNow = async (
     pid: known.pid,
     procStart: known.procStart,
     cwd: await $.session.cwd(),
-    startedAt: known.startedAt ?? stamp,
+    startedAt: switchedAt ?? known.startedAt ?? stamp,
     aliveAt: stamp,
     updatedAt: stamp,
     state: working,
@@ -753,6 +754,10 @@ export const register: Register = (on, options) => {
     } else {
       beating?.cancel()
       beating = null
+    }
+
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      switchedAt = new Date(await $.clock.now()).toISOString()
     }
 
     const known = written.get(e.sessionId)
