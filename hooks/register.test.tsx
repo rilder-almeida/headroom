@@ -3065,7 +3065,6 @@ test('[Success] When: a limit has no reset time or an unknown kind ; Should: wri
 
 test('[Success] When: no context figure is known ; Should: write null for the percent and the tokens', async ($, on) => {
   const files: Files = {}
-  const { $: _unused } = { $ }
   const { clock } = await sharing($, on, files)
 
   await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [], changed: ['context'] })

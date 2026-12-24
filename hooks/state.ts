@@ -49,7 +49,7 @@ export type Shared = {
   history: Partial<Record<Kind, HistoryEntry[]>>
 }
 
-/** The three files of the shared folder. */
+/** The configuration folder, and the internal, published and set-aside files of its shared folder. */
 export type Paths = { root: string; state: string; published: string; bad: string }
 
 /** The answer of reading the internal file. */
