@@ -35,8 +35,8 @@ export type Tuning = {
   wakeDelay: number
 }
 
-/** Whether one burst is on, since when it sits below its release bound, and what the model was last told; times are milliseconds for usage and tool-call counts for context. */
-export type Latch = { isOn: boolean; belowSince: number | null; told: { at: number; value: number } | null }
+/** Whether one burst is on, since when it sits below its release bound, when it lit, and what the model was last told; times are milliseconds for usage and tool-call counts for context. */
+export type Latch = { isOn: boolean; belowSince: number | null; litAt: number | null; told: { at: number; value: number } | null }
 
 /** The latch of each burst: context and each rate-limit window kind. */
 export type Latches = Partial<Record<string, Latch>>

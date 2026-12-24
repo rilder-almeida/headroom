@@ -22,7 +22,7 @@ export const span = (ms: number): string => {
 const isSameWindow = (resetsAt: string, limit: Limit, tuning: Tuning): boolean =>
   limit.resetsAt !== undefined && isSameReset(Date.parse(limit.resetsAt), Date.parse(resetsAt), tuning)
 
-/** The trail after one more reading: older samples dropped, a reset or a drop starting it over. */
+/** The trail after one more reading: only change points and the newest kept, samples older than the lookback dropped but the newest of them, a reset or a drop starting it over. */
 export const record = (prev: Trail | undefined, limit: Limit, now: number, tuning: Tuning): Trail | undefined => {
   const lookback = lookbackOf(limit.kind, tuning)
 
@@ -31,33 +31,37 @@ export const record = (prev: Trail | undefined, limit: Limit, now: number, tunin
   }
 
   const last = prev?.samples.at(-1)
-  const kept =
+  const earlier =
     prev !== undefined && last !== undefined && isSameWindow(prev.resetsAt, limit, tuning) && limit.percentUsed >= last.used
-      ? prev.samples.filter(sample => sample.at >= now - lookback && sample.at < now)
+      ? prev.samples.filter(sample => sample.at < now)
       : []
+  const all = [...earlier, { at: now, used: limit.percentUsed }]
+  const standing = all.findLastIndex(sample => sample.at < now - lookback)
+  const samples = all.filter((sample, i) => i >= standing && (i === all.length - 1 || sample.used !== all[i - 1]?.used))
 
-  return { resetsAt: limit.resetsAt, samples: [...kept, { at: now, used: limit.percentUsed }] }
+  return { resetsAt: limit.resetsAt, samples }
 }
 
 /** The recent spend of a window in percent per millisecond, or null while its samples span under half the lookback. */
 export const usageRate = (trail: Trail | undefined, limit: Limit, now: number, tuning: Tuning): number | null => {
   const lookback = lookbackOf(limit.kind, tuning)
-  const samples = trail?.samples.filter(sample => sample.at >= now - (lookback ?? 0)) ?? []
-  const first = samples[0]
-  const last = samples.at(-1)
+  const last = trail?.samples.at(-1)
+  const standing = trail?.samples.findLast(sample => sample.at <= now - (lookback ?? 0))
+  const first = standing ?? trail?.samples[0]
 
   if (
     trail === undefined ||
     lookback === undefined ||
     first === undefined ||
     last === undefined ||
-    !isSameWindow(trail.resetsAt, limit, tuning) ||
-    last.at - first.at < lookback / 2
+    !isSameWindow(trail.resetsAt, limit, tuning)
   ) {
     return null
   }
 
-  return (last.used - first.used) / (last.at - first.at)
+  const start = standing === undefined ? first.at : now - lookback
+
+  return now - start < lookback / 2 ? null : (last.used - first.used) / (now - start)
 }
 
 /** The context trail after one tool call: the last readings kept, a drop starting it over. */
@@ -83,7 +87,7 @@ export const contextRise = (trail: readonly number[]): number | null => {
 export type Rule = { on: number; off: number; settle: number; pause: number; isWorse: (value: number, told: number) => boolean }
 
 /** A latch nothing has lit yet. */
-export const DARK: Latch = { isOn: false, belowSince: null, told: null }
+export const DARK: Latch = { isOn: false, belowSince: null, litAt: null, told: null }
 
 const WORSE = 1.5
 
@@ -124,12 +128,13 @@ export const latch = (prev: Latch, value: number | null, at: number, rule: Rule)
   const belowSince = prev.isOn && level < rule.off ? (prev.belowSince ?? at) : null
   const isOn = lights || (prev.isOn && (belowSince === null || at - belowSince < rule.settle))
   const { told } = prev
+  const litAt = lights ? at : isOn ? prev.litAt : null
   const tell =
     isOn &&
     value !== null &&
     ((lights && (told === null || at - told.at >= rule.pause)) || (told !== null && rule.isWorse(value, told.value)))
 
-  return { next: { isOn, belowSince: isOn ? belowSince : null, told: tell ? { at, value } : told }, tell }
+  return { next: { isOn, belowSince: isOn ? belowSince : null, litAt, told: tell ? { at, value } : told }, tell }
 }
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -159,6 +164,7 @@ const isLatch = (value: unknown): value is Latch =>
   isRecord(value) &&
   typeof value.isOn === 'boolean' &&
   (value.belowSince === null || isNumber(value.belowSince)) &&
+  (value.litAt === null || isNumber(value.litAt)) &&
   (value.told === null || (isRecord(value.told) && isNumber(value.told.at) && isNumber(value.told.value)))
 
 /** Whether a stored value has the shape of the kept usage burst and margin state. */

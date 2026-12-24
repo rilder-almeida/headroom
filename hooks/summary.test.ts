@@ -19,7 +19,7 @@ const band = (
   latches: Latches = {},
 ): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, implementers: {}, config: ladders({}), now: NOW, offset: () => 0 })
 
-const LIT = { isOn: true, belowSince: null, told: null }
+const LIT = { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null }
 
 const TIGHT_5H = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
 const TIGHT_7D = { kind: 'seven_day', percentUsed: 44, resetsAt: at(114.82 * HOUR) }

@@ -42,7 +42,7 @@ const FIRE = '\u{F0238}'
 const BURST: BandInput = {
   ...WARM,
   trail: [41, 52],
-  latches: { context: { isOn: true, belowSince: null, told: null }, five_hour: { isOn: true, belowSince: null, told: null } },
+  latches: { context: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null }, five_hour: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } },
   samples: {
     five_hour: {
       resetsAt: at(137 * MIN),
@@ -191,17 +191,17 @@ describe('burst in the compact row', () => {
       },
       {
         name: '[Success] When: the 5h latch is on ; Should: end the row with the burst symbol in error',
-        band: { ...BURST, latches: { five_hour: { isOn: true, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } } },
         expected: FIRE,
       },
       {
         name: '[Success] When: the context latch is on ; Should: end the row with the burst symbol in error',
-        band: { ...BURST, latches: { context: { isOn: true, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { context: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } } },
         expected: FIRE,
       },
       {
         name: '[Success] When: a burst has gone out ; Should: draw no burst symbol',
-        band: { ...BURST, latches: { context: { isOn: false, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { context: { isOn: false, belowSince: null, litAt: null, told: null } } },
         expected: undefined,
       },
       {

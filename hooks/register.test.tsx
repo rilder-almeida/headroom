@@ -1519,7 +1519,7 @@ const startWith = async ($: Engine, on: On, live: { context: number; used: numbe
 }
 
 const SPIKE_SAMPLES = { five_hour: { resetsAt: R5, samples: [{ at: NOW - 10 * MIN, used: 20 }] } }
-const LIT_5H = { isOn: true, belowSince: null, told: { at: NOW - MIN, value: 60 / HOUR } }
+const LIT_5H = { isOn: true, belowSince: null, litAt: NOW - 2 * MIN, told: { at: NOW - MIN, value: 60 / HOUR } }
 const BURST_5H = 'headroom: 5h burst, 60% per hour over the last 20 minutes'
 
 test('only the usage part of the burst state is stored', async ($, on) => {
@@ -1552,7 +1552,7 @@ test('[Success] When: a stored usage burst is dark at a restart ; Should: light 
 })
 
 test('a new session tells its own context burst', async ($, on) => {
-  const stored = { latches: { context: { isOn: true, belowSince: null, told: { at: 2, value: 11 } } }, held: { context: 'warm' } }
+  const stored = { latches: { context: { isOn: true, belowSince: null, litAt: 1, told: { at: 2, value: 11 } } }, held: { context: 'warm' } }
   const { tool } = await startWith($, on, { context: 30, used: 1 }, { burst: stored })
 
   await tool(30, 1)
@@ -3150,7 +3150,7 @@ test('[Success] When: the context rises 11 points in one call ; Should: write th
 
 test('[Success] When: only a usage burst goes out ; Should: write once more with the same points', async ($, on) => {
   const files: Files = {}
-  const burst = { latches: { five_hour: { isOn: true, belowSince: null, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
+  const burst = { latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
   const samples = { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } }
   const { tool, counted, logs } = await sharing($, on, files, { stored: { burst, samples } })
 
