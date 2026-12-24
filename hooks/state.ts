@@ -157,6 +157,147 @@ export const applyChange = (
   return { ...doc, writer, sessions, account: { windows }, history }
 }
 
+/** What a commit needs of the engine: the files it keeps and the debug log. */
+export type Disk = {
+  fs: {
+    exists: (path: string) => Promise<boolean>
+    stat: (path: string) => Promise<{ version?: number }>
+    read: (path: string) => Promise<string>
+    write: (path: string, data: string, options: { ifVersion: number }) => Promise<{ isSet: boolean; version: number }>
+    copy: (from: string, to: string) => Promise<void>
+    rename: (from: string, to: string) => Promise<void>
+  }
+  ui: { log: (text: string, options: { to: 'debug' }) => unknown }
+}
+
+const EMPTY: Shared = { version: 1, writer: '', account: { windows: {} }, sessions: {}, history: {} }
+const NOTE = 'headroom: the shared file'
+
+async function versionOf($: Disk, path: string): Promise<number> {
+  const { version } = await $.fs.stat(path)
+
+  if (version === undefined) {
+    throw new Error(`${path} has no version`)
+  }
+
+  return version
+}
+
+async function readState($: Disk, paths: Paths): Promise<{ version: number; parsed: Parsed } | null> {
+  if (!(await $.fs.exists(paths.state))) {
+    return { version: 0, parsed: { kind: 'ok', doc: EMPTY } }
+  }
+
+  const version = await versionOf($, paths.state)
+  const parsed = parseShared(await $.fs.read(paths.state))
+
+  return parsed.kind === 'unparsable' && (await versionOf($, paths.state)) !== version ? null : { version, parsed }
+}
+
+async function baseOf($: Disk, paths: Paths): Promise<{ version: number; doc: Shared } | null> {
+  const read = await readState($, paths)
+
+  if (read === null) {
+    return null
+  }
+
+  if (read.parsed.kind === 'ok') {
+    return { version: read.version, doc: read.parsed.doc }
+  }
+
+  await $.fs.copy(paths.state, paths.bad)
+  $.ui.log(`${NOTE} was set aside as ${paths.bad}: it was ${read.parsed.kind === 'foreign' ? 'of another version' : 'unreadable'}`, {
+    to: 'debug',
+  })
+
+  return { version: read.version, doc: EMPTY }
+}
+
+async function staleIds($: Disk, paths: Paths, change: Change, stale: (entry: SessionEntry, id: string) => Promise<boolean>) {
+  const first = await readState($, paths)
+  const entries = first?.parsed.kind === 'ok' ? Object.entries(first.parsed.doc.sessions) : []
+  const ids = new Set<string>()
+
+  for (const [id, entry] of change.isBeat ? entries : []) {
+    const isStale = await stale(entry, id).catch((error: unknown) => {
+      $.ui.log(`${NOTE} could not judge the entry of ${id}: ${String(error)}`, { to: 'debug' })
+
+      return false
+    })
+
+    if (isStale) {
+      ids.add(id)
+    }
+  }
+
+  return { ids, count: entries.length }
+}
+
+async function publish($: Disk, paths: Paths, id: string, landed: { version: number; text: string }, bound: number) {
+  const temporary = `${paths.published}.tmp-${id}`
+  let candidate: { version: number; text: string } | null = landed
+  let published = -1
+
+  for (let tries = 0; tries <= bound; tries += 1) {
+    if (candidate !== null) {
+      await $.fs.write(temporary, candidate.text, { ifVersion: (await $.fs.exists(temporary)) ? await versionOf($, temporary) : 0 })
+      await $.fs.rename(temporary, paths.published)
+      published = candidate.version
+      candidate = null
+    }
+
+    const version = await versionOf($, paths.state)
+
+    if (version === published) {
+      return
+    }
+
+    const text = await $.fs.read(paths.state)
+
+    if ((await versionOf($, paths.state)) === version && parseShared(text).kind === 'ok') {
+      candidate = { version, text }
+    }
+  }
+
+  $.ui.log(`${NOTE} gave up publishing: ${paths.state} kept changing`, { to: 'debug' })
+}
+
+/** Commits one session's change to the internal file, then publishes it by rename; it never rejects and logs each failure at debug. */
+export async function commitShared(
+  $: Disk,
+  paths: Paths,
+  change: Change,
+  stale: (entry: SessionEntry, id: string) => Promise<boolean>,
+  writer: string,
+  tuning: Tuning,
+): Promise<void> {
+  try {
+    const facts = await staleIds($, paths, change, stale)
+    const bound = facts.count + 1
+
+    for (let misses = 0; misses <= bound; misses += 1) {
+      const base = await baseOf($, paths)
+
+      if (base === null) {
+        continue
+      }
+
+      const text = JSON.stringify(applyChange(base.doc, change, (_, id) => facts.ids.has(id), writer, tuning), null, 2)
+      const result = await $.fs.write(paths.state, text, { ifVersion: base.version })
+
+      if (result.isSet) {
+        await publish($, paths, change.id, { version: result.version, text }, bound)
+
+        return
+      }
+    }
+
+    $.ui.log(`${NOTE} gave up writing: ${paths.state} kept changing`, { to: 'debug' })
+  } catch (error) {
+    $.ui.log(`${NOTE} could not be written: ${String(error)}`, { to: 'debug' })
+  }
+}
+
 /** Where the shared files live, or null when no folder variable is set. */
 export const pathsOf = (env: PathEnv): Paths | null => {
   const folder = [env.configDir, env.home && `${env.home}/.claude`, env.userProfile && `${env.userProfile}/.claude`].find(

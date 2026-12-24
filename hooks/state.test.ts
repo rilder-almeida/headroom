@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { ladders } from './config'
-import { applyChange, isBehind, parseShared, pathsOf } from './state'
+import { applyChange, commitShared, isBehind, parseShared, pathsOf } from './state'
 import type { Change, HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
 
 const window5: WindowEntry = {
@@ -317,5 +317,241 @@ test('isBehind compares an entry with the newest heartbeat', () => {
     ['[Fail] When: the heartbeat time does not parse ; Should: be behind', alive(0, { aliveAt: 'later' }), [alive(0)], true],
   ] as const) {
     expect(isBehind(entry, all), name).toBe(expected)
+  }
+})
+
+const PATHS = pathsOf({ configDir: '/cfg' })
+
+type Event = 'exists' | 'stat' | 'read' | 'write' | 'copy' | 'rename'
+type Files = Record<string, { text: string; version: number }>
+type Inject = { event: Event; path: string; nth: number; act: (files: Files) => string | undefined }
+
+const STATE = '/cfg/headroom/state.json'
+const PUBLISHED = '/cfg/headroom/headroom.json'
+const BAD = '/cfg/headroom/state.json.bad'
+
+const shared = (ids: readonly string[]): string =>
+  JSON.stringify(file({ sessions: Object.fromEntries(ids.map(id => [id, alive(-30 * SEC)])) }))
+
+const put = (files: Files, path: string, text: string): void => {
+  files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
+}
+
+const idsIn = (files: Files, path: string): string[] => {
+  const parsed = parseShared(files[path]?.text ?? '')
+
+  return parsed.kind === 'ok' ? Object.keys(parsed.doc.sessions).sort() : []
+}
+
+const disk = (files: Files, injects: readonly Inject[], denied: Event | null) => {
+  const logs: string[] = []
+  const seen: Record<string, number> = {}
+  const served = (event: Event, path: string): string | undefined => {
+    const key = `${event} ${path}`
+
+    seen[key] = (seen[key] ?? 0) + 1
+
+    if (denied === event && path === STATE) {
+      throw new Error(`${event} refused`)
+    }
+
+    return injects.find(one => one.event === event && one.path === path && one.nth === seen[key])?.act(files)
+  }
+  const at = (path: string) => {
+    const one = files[path]
+
+    if (one === undefined) {
+      throw new Error(`${path} is missing`)
+    }
+
+    return one
+  }
+
+  return {
+    logs,
+    $: {
+      fs: {
+        exists: (path: string) => {
+          served('exists', path)
+
+          return Promise.resolve(files[path] !== undefined)
+        },
+        stat: (path: string) => {
+          served('stat', path)
+
+          return Promise.resolve({ version: at(path).version })
+        },
+        read: (path: string) => Promise.resolve(served('read', path) ?? at(path).text),
+        write: (path: string, data: string, options: { ifVersion: number }) => {
+          served('write', path)
+
+          if ((files[path]?.version ?? 0) !== options.ifVersion) {
+            return Promise.resolve({ isSet: false, version: files[path]?.version ?? 0 })
+          }
+
+          put(files, path, data)
+
+          return Promise.resolve({ isSet: true, version: at(path).version })
+        },
+        copy: (from: string, to: string) => {
+          served('copy', from)
+          put(files, to, at(from).text)
+
+          return Promise.resolve()
+        },
+        rename: (from: string, to: string) => {
+          served('rename', to)
+          put(files, to, at(from).text)
+          delete files[from]
+
+          return Promise.resolve()
+        },
+      },
+      ui: {
+        log: (text: string) => {
+          logs.push(text)
+        },
+      },
+    },
+  }
+}
+
+test('commitShared keeps the internal file and publishes it', async () => {
+  if (PATHS === null) {
+    throw new Error('no paths')
+  }
+
+  const other = (files: Files) => {
+    put(files, STATE, shared(['other']))
+
+    return undefined
+  }
+  const moreAfterRead = (files: Files) => {
+    put(files, STATE, shared(['other', 'more']))
+
+    return undefined
+  }
+  const half = (files: Files) => {
+    put(files, STATE, shared(['other']))
+
+    return '{"version":1,"wri'
+  }
+  const bump = (files: Files) => {
+    put(files, STATE, shared(['other']))
+
+    return undefined
+  }
+
+  for (const [name, start, injects, denied, one, stale, expected] of [
+    [
+      '[Success] When: the folder is empty ; Should: write state.json and publish the same text',
+      {},
+      [],
+      null,
+      change({ isBeat: false }),
+      async () => false,
+      { sessions: ['me'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Success] When: another session writes between the read and the write ; Should: read again and keep both changes',
+      { [STATE]: { text: shared(['seed']), version: 1 } },
+      [{ event: 'write', path: STATE, nth: 1, act: other }],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Success] When: a read catches a write half done and the second stat shows a new version ; Should: retry and set nothing aside',
+      { [STATE]: { text: shared(['seed']), version: 1 } },
+      [{ event: 'read', path: STATE, nth: 2, act: half }],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Success] When: the file stays unparsable ; Should: set the old text aside and write fresh',
+      { [STATE]: { text: 'garbage', version: 3 } },
+      [],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me'], isPublished: true, bad: 'garbage', logs: 1 },
+    ],
+    [
+      '[Success] When: the file has version 2 ; Should: set it aside whole and write fresh',
+      { [STATE]: { text: '{"version":2}', version: 3 } },
+      [],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1 },
+    ],
+    [
+      '[Fail] When: every write misses ; Should: give up after one miss per session plus one, and log it',
+      { [STATE]: { text: shared(['seed']), version: 1 } },
+      [1, 2, 3, 4, 5].map(nth => ({ event: 'write' as const, path: STATE, nth, act: bump })),
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['other'], isPublished: false, bad: null, logs: 1 },
+    ],
+    [
+      '[Success] When: the last write misses once fewer than the bound ; Should: land it',
+      { [STATE]: { text: shared(['seed']), version: 1 } },
+      [1, 2].map(nth => ({ event: 'write' as const, path: STATE, nth, act: bump })),
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Success] When: state.json changes after the rename ; Should: publish the newest content',
+      { [STATE]: { text: shared(['seed']), version: 1 } },
+      [{ event: 'rename', path: PUBLISHED, nth: 1, act: moreAfterRead }],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['more', 'other'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Fail] When: the state write is refused ; Should: not reject and log one line',
+      {},
+      [],
+      'write',
+      change({}),
+      async () => false,
+      { sessions: [], isPublished: false, bad: null, logs: 1 },
+    ],
+    [
+      '[Success] When: the facts mark an entry stale on a beat ; Should: remove it',
+      { [STATE]: { text: shared(['gone', 'kept']), version: 1 } },
+      [],
+      null,
+      change({ isBeat: true }),
+      async (_: SessionEntry, id: string) => id === 'gone',
+      { sessions: ['kept', 'me'], isPublished: true, bad: null, logs: 0 },
+    ],
+    [
+      '[Success] When: an entry appears after the first read ; Should: leave it for the next beat',
+      { [STATE]: { text: shared(['gone']), version: 1 } },
+      [{ event: 'read', path: STATE, nth: 2, act: (files: Files) => (put(files, STATE, shared(['gone', 'late'])), undefined) }],
+      null,
+      change({ isBeat: true }),
+      async () => true,
+      { sessions: ['late', 'me'], isPublished: true, bad: null, logs: 0 },
+    ],
+  ] as const) {
+    const files: Files = { ...start }
+    const world = disk(files, injects, denied)
+
+    await commitShared(world.$, PATHS, one, stale, '1.2.0', T)
+
+    expect(idsIn(files, STATE), name).toEqual(expected.sessions)
+    expect(files[PUBLISHED] !== undefined && files[PUBLISHED].text === files[STATE]?.text, name).toBe(expected.isPublished)
+    expect(files[BAD]?.text ?? null, name).toBe(expected.bad)
+    expect(world.logs.filter(line => line.startsWith('headroom: the shared file')).length, name).toBe(expected.logs)
+    expect(world.logs.length, name).toBe(expected.logs)
   }
 })
