@@ -101,10 +101,15 @@ const windowsAfter = (
 
   for (const kind of KINDS) {
     const read = change.windows[kind]
-    const reset = read === undefined ? NaN : Date.parse(read.resetsAt)
+
+    if (read === undefined) {
+      continue
+    }
+
+    const reset = Date.parse(read.resetsAt)
     const old = windows[kind]
 
-    if (read === undefined || Number.isNaN(reset) || (old !== undefined && change.readAt <= Date.parse(old.updatedAt))) {
+    if (Number.isNaN(reset) || (old !== undefined && change.readAt <= Date.parse(old.updatedAt))) {
       continue
     }
 
@@ -131,6 +136,9 @@ const windowsAfter = (
   return { windows, history }
 }
 
+const isUnchanged = (before: SessionEntry, after: SessionEntry): boolean =>
+  JSON.stringify({ ...before, aliveAt: '', updatedAt: '' }) === JSON.stringify({ ...after, aliveAt: '', updatedAt: '' })
+
 /** The file after one session's change, with the entries the heartbeat finds stale removed. */
 export const applyChange = (
   doc: Shared,
@@ -149,6 +157,7 @@ export const applyChange = (
     sessions[change.id] = {
       ...change.session,
       aliveAt: change.isBeat || own === undefined ? change.session.aliveAt : own.aliveAt,
+      updatedAt: own !== undefined && isUnchanged(own, change.session) ? own.updatedAt : change.session.updatedAt,
     }
   }
 
@@ -191,7 +200,7 @@ async function readState($: Disk, paths: Paths): Promise<{ version: number; pars
   const version = await versionOf($, paths.state)
   const parsed = parseShared(await $.fs.read(paths.state))
 
-  return parsed.kind === 'unparsable' && (await versionOf($, paths.state)) !== version ? null : { version, parsed }
+  return (await versionOf($, paths.state)) === version ? { version, parsed } : null
 }
 
 async function baseOf($: Disk, paths: Paths): Promise<{ version: number; doc: Shared } | null> {
@@ -206,9 +215,7 @@ async function baseOf($: Disk, paths: Paths): Promise<{ version: number; doc: Sh
   }
 
   await $.fs.copy(paths.state, paths.bad)
-  $.ui.log(`${NOTE} was set aside as ${paths.bad}: it was ${read.parsed.kind === 'foreign' ? 'of another version' : 'unreadable'}`, {
-    to: 'debug',
-  })
+  $.ui.log(`${NOTE} was set aside as ${paths.bad}: it was ${read.parsed.kind}`, { to: 'debug' })
 
   return { version: read.version, doc: EMPTY }
 }
@@ -254,7 +261,7 @@ async function publish($: Disk, paths: Paths, id: string, landed: { version: num
 
     const text = await $.fs.read(paths.state)
 
-    if ((await versionOf($, paths.state)) === version && parseShared(text).kind === 'ok') {
+    if (parseShared(text).kind === 'ok') {
       candidate = { version, text }
     }
   }
@@ -310,112 +317,59 @@ export const pathsOf = (env: PathEnv): Paths | null => {
 }
 
 type Json = Record<string, unknown>
+type Check = (value: unknown) => boolean
 
 const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
-const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
-const isText = (value: unknown): value is string => typeof value === 'string'
-const orNull = (value: unknown, isType: (value: unknown) => boolean): boolean => value === undefined || value === null || isType(value)
-const nullable = <T,>(value: unknown): T | null => (value === undefined ? null : (value as T | null))
+const isNumber: Check = value => typeof value === 'number' && Number.isFinite(value)
+const isText: Check = value => typeof value === 'string'
+const orNull =
+  (check: Check): Check =>
+  value =>
+    value === null || check(value)
+const shapeOf =
+  (shape: Record<string, Check>): Check =>
+  value =>
+    isJson(value) && Object.entries(shape).every(([key, check]) => check(value[key]))
 
-const windowOf = (value: unknown): WindowEntry | null => {
-  if (!isJson(value) || !isText(value.updatedAt) || !isNumber(value.used) || !isText(value.resetsAt)) {
-    return null
-  }
+const isWindow = shapeOf({
+  updatedAt: isText,
+  used: isNumber,
+  resetsAt: isText,
+  atReset: orNull(isNumber),
+  rate: orNull(isNumber),
+  pace: orNull(isNumber),
+  level: orNull(isText),
+  outAt: orNull(isText),
+  burst: orNull(shapeOf({ rate: isNumber, since: isText })),
+})
 
-  const burst = value.burst
-  const isBurst = burst === undefined || burst === null || (isJson(burst) && isNumber(burst.rate) && isText(burst.since))
+const isSession = shapeOf({
+  pid: Number.isInteger,
+  procStart: orNull(isText),
+  cwd: isText,
+  startedAt: isText,
+  aliveAt: isText,
+  updatedAt: isText,
+  state: value => typeof value === 'string' && STATES.includes(value),
+  context: shapeOf({
+    percent: orNull(isNumber),
+    tokens: orNull(isNumber),
+    window: isNumber,
+    level: isText,
+    fresh: orNull(shapeOf({ percent: isNumber, tokens: isNumber })),
+    burst: value => typeof value === 'boolean',
+  }),
+  cache: shapeOf({ state: orNull(isText), expiresAt: orNull(isText), lifetime: orNull(isText), rewrites: orNull(isNumber) }),
+})
 
-  if (!orNull(value.atReset, isNumber) || !orNull(value.rate, isNumber) || !orNull(value.pace, isNumber) || !orNull(value.level, isText) || !orNull(value.outAt, isText) || !isBurst) {
-    return null
-  }
+const isHistory = shapeOf({ resetsAt: isText, final: isNumber })
 
-  return {
-    updatedAt: value.updatedAt,
-    used: value.used,
-    resetsAt: value.resetsAt,
-    atReset: nullable(value.atReset),
-    rate: nullable(value.rate),
-    pace: nullable(value.pace),
-    level: nullable(value.level),
-    outAt: nullable(value.outAt),
-    burst: nullable(burst),
-  }
-}
+const isKind = (key: string): key is Kind => KINDS.some(kind => kind === key)
 
-const isFresh = (value: unknown): boolean => isJson(value) && isNumber(value.percent) && isNumber(value.tokens)
+const fieldsOf = (value: unknown): Json => (isJson(value) ? value : {})
 
-const sessionOf = (value: unknown): SessionEntry | null => {
-  if (
-    !isJson(value) ||
-    !Number.isInteger(value.pid) ||
-    !orNull(value.procStart, isText) ||
-    !isText(value.cwd) ||
-    !isText(value.startedAt) ||
-    !isText(value.aliveAt) ||
-    !isText(value.updatedAt) ||
-    !isText(value.state) ||
-    !STATES.includes(value.state)
-  ) {
-    return null
-  }
-
-  const { context, cache } = value
-
-  if (
-    !isJson(context) ||
-    !orNull(context.percent, isNumber) ||
-    !orNull(context.tokens, isNumber) ||
-    !isNumber(context.window) ||
-    !isText(context.level) ||
-    typeof context.burst !== 'boolean' ||
-    !orNull(context.fresh, isFresh)
-  ) {
-    return null
-  }
-
-  if (!isJson(cache) || !orNull(cache.state, isText) || !orNull(cache.expiresAt, isText) || !orNull(cache.lifetime, isText) || !orNull(cache.rewrites, isNumber)) {
-    return null
-  }
-
-  return {
-    pid: value.pid as number,
-    procStart: nullable(value.procStart),
-    cwd: value.cwd,
-    startedAt: value.startedAt,
-    aliveAt: value.aliveAt,
-    updatedAt: value.updatedAt,
-    state: value.state as SessionEntry['state'],
-    context: {
-      percent: nullable(context.percent),
-      tokens: nullable(context.tokens),
-      window: context.window,
-      level: context.level,
-      fresh: nullable(context.fresh),
-      burst: context.burst,
-    },
-    cache: {
-      state: nullable(cache.state),
-      expiresAt: nullable(cache.expiresAt),
-      lifetime: nullable(cache.lifetime),
-      rewrites: nullable(cache.rewrites),
-    },
-  }
-}
-
-const historyOf = (value: unknown): HistoryEntry | null =>
-  isJson(value) && isText(value.resetsAt) && isNumber(value.final) ? { resetsAt: value.resetsAt, final: value.final } : null
-
-const kept = <T,>(value: unknown, read: (part: unknown) => T | null): T[] =>
-  Array.isArray(value) ? value.map(read).filter((part): part is T => part !== null) : []
-
-const byKind = <T,>(value: unknown, read: (part: unknown) => T | null): Partial<Record<Kind, T>> =>
-  Object.fromEntries(
-    KINDS.flatMap(kind => {
-      const part = isJson(value) ? read(value[kind]) : null
-
-      return part === null ? [] : [[kind, part]]
-    }),
-  )
+const partsOf = <T,>(value: unknown, check: Check, isKey: (key: string) => boolean = () => true): Record<string, T> =>
+  Object.fromEntries(Object.entries(fieldsOf(value)).filter(([key, part]) => isKey(key) && check(part))) as Record<string, T>
 
 /** Reads the internal file part by part: a part that fails its check is left out alone. */
 export const parseShared = (text: string): Parsed => {
@@ -435,29 +389,17 @@ export const parseShared = (text: string): Parsed => {
     return { kind: 'foreign' }
   }
 
-  const sessions = isJson(raw.sessions) ? raw.sessions : {}
-  const account = isJson(raw.account) ? raw.account : {}
-  const history = isJson(raw.history) ? raw.history : {}
-
   return {
     kind: 'ok',
     doc: {
       version: 1,
-      writer: isText(raw.writer) ? raw.writer : '',
-      account: { windows: byKind(account.windows, windowOf) },
-      sessions: Object.fromEntries(
-        Object.entries(sessions).flatMap(([id, part]) => {
-          const one = sessionOf(part)
-
-          return one === null ? [] : [[id, one]]
-        }),
-      ),
+      writer: typeof raw.writer === 'string' ? raw.writer : '',
+      account: { windows: partsOf(fieldsOf(raw.account).windows, isWindow, isKind) },
+      sessions: partsOf(raw.sessions, isSession),
       history: Object.fromEntries(
-        KINDS.flatMap(kind => {
-          const list = kept(history[kind], historyOf)
-
-          return Array.isArray(history[kind]) ? [[kind, list.slice(-HISTORY_LIMIT)]] : []
-        }),
+        Object.entries(fieldsOf(raw.history)).flatMap(([kind, list]) =>
+          isKind(kind) && Array.isArray(list) ? [[kind, list.filter(isHistory).slice(-HISTORY_LIMIT)]] : [],
+        ),
       ),
     },
   }

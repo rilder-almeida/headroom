@@ -365,13 +365,16 @@ let facts: Facts | null = null
 let lastShot = ''
 let beating: { cancel: () => void } | null = null
 let working: SessionEntry['state'] = 'idle'
-const written = new Set<string>()
+const written = new Map<string, Facts>()
 
 const fieldOf = (value: unknown, key: string): unknown =>
-  typeof value === 'object' && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined
 
-const timeOf = (value: unknown): string | null =>
-  typeof value === 'number' || typeof value === 'string' ? new Date(value).toISOString() : null
+const timeOf = (value: unknown): string | null => {
+  const ms = typeof value === 'number' || typeof value === 'string' ? new Date(value).getTime() : NaN
+
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString()
+}
 
 const recordOf = async ($: EngineInterface, paths: Paths, pid: number): Promise<unknown> =>
   JSON.parse(await $.fs.read(`${paths.root}/sessions/${pid}.json`))
@@ -467,7 +470,7 @@ const shareNow = async (
   }
 
   lastShot = shot
-  written.add(id)
+  written.set(id, known)
   const stamp = new Date(now).toISOString()
   const session: SessionEntry = {
     pid: known.pid,
@@ -517,13 +520,7 @@ const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<voi
   await shareNow($, config, usage, { active: await read($, levels), lit: await read($, latches) }, false)
 }
 
-const leave = async ($: EngineInterface, config: Ladders, id: string): Promise<void> => {
-  const known = await factsOf($)
-
-  if (known === null) {
-    return
-  }
-
+const leave = async ($: EngineInterface, config: Ladders, known: Facts, id: string): Promise<void> => {
   lastShot = ''
   await commitShared(
     $,
@@ -754,10 +751,11 @@ export const register: Register = (on, options) => {
       beating = null
     }
 
-    if (written.delete(e.sessionId)) {
-      await enqueue(() => leave($, config, e.sessionId)).catch((error: unknown) => {
-        $.ui.log(`${NOTE} could not drop its entry: ${String(error)}`, { to: 'debug' })
-      })
+    const known = written.get(e.sessionId)
+
+    if (known !== undefined) {
+      written.delete(e.sessionId)
+      await enqueue(() => leave($, config, known, e.sessionId))
     }
 
     return next(e)

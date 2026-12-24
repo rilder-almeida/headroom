@@ -2637,15 +2637,31 @@ const seed = (files: Files, sessions: Record<string, SessionEntry>): void => {
   putFile(files, STATE_FILE, JSON.stringify({ version: 1, writer: '1.2.0', account: { windows: {} }, sessions, history: {} }))
 }
 
-const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; refuseWrites?: boolean } = {}) => {
+type Sharing = {
+  days?: number
+  refuseWrites?: boolean
+  stored?: Record<string, unknown>
+  env?: Record<string, string>
+  hookEnv?: Record<string, string>
+  manifest?: string
+}
+
+const aliveAtOf = (text: string | undefined): string | undefined => {
+  const parsed = parseShared(text ?? '')
+
+  return parsed.kind === 'ok' ? parsed.doc.sessions['sess-1']?.aliveAt : undefined
+}
+
+const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const logs: string[] = []
-  const counted = { writes: 0 }
+  const counted = { writes: 0, changes: 0 }
   const who = { id: 'sess-1' }
+  const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], isUsageDown: false, isIdDown: false }
 
-  mock.env(on, { CLAUDE_CONFIG_DIR: CFG })
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
-  on('session.id', () => ({ value: who.id }))
+  mock.env(on, extra.env ?? { CLAUDE_CONFIG_DIR: CFG })
+  on('process.hookEnv', () => ({ value: extra.hookEnv ?? { CLAUDE_PID: '4242' } }))
+  on('session.id', () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }))
   on('session.cwd', () => ({ value: '/work' }))
   on('settings.read', () => ({ value: { cleanupPeriodDays: extra.days } }))
   on('fs.exists', (_, e) => ({ value: files[e.path] !== undefined }))
@@ -2656,7 +2672,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; 
   )
   on('fs.read', (_, e) => {
     if (e.path.endsWith('/.claude-plugin/plugin.json')) {
-      return { value: '{"version":"1.2.0"}' }
+      return { value: extra.manifest ?? '{"version":"1.2.0"}' }
     }
 
     return files[e.path] === undefined ? { deny: 'ENOENT' } : { value: files[e.path]?.text ?? '' }
@@ -2664,6 +2680,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; 
   on('fs.write', (_, e) => {
     if (e.path === STATE_FILE) {
       counted.writes += 1
+      counted.changes += aliveAtOf(files[e.path]?.text) === aliveAtOf(e.text) && files[e.path] !== undefined ? 1 : 0
     }
 
     if (extra.refuseWrites === true && e.path === STATE_FILE) {
@@ -2699,8 +2716,13 @@ const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; 
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.state', (_, e) => ({ status: e.status }))
-  usage(on, 30, [])
-  await start(on, $)
+  on('session.usage', () =>
+    live.isUsageDown
+      ? { deny: 'usage down' }
+      : { value: { startedAt: NOW, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
+  )
+  on('classic.PostToolUse', () => ({}))
+  await start(on, $, extra.stored)
   record(files, 4242, 'sess-1')
 
   return {
@@ -2708,6 +2730,14 @@ const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; 
     counted,
     who,
     clock,
+    live,
+    tool: async (percent: number, used: number, after = 0) => {
+      live.percent = percent
+      live.limits = [{ kind: 'five_hour', percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
+      await clock.advance(after)
+
+      return $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: `t${percent}-${used}-${after}` })
+    },
     measure: (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
       $.session.measure({ context: { window: 1_000_000, tokens: (percent ?? 0) * 10_000, percent }, rateLimits, changed: ['context'] }),
     end: (reason: 'clear' | 'other') => $.session.end({ reason, sessionId: who.id, resume: { id: who.id } }),
@@ -2897,4 +2927,181 @@ test('[Success] When: no measure has run ; Should: touch no file and start no he
 
   expect(counted.writes).toBe(0)
   expect(logs).toEqual([])
+})
+
+const RECORD = `${CFG}/sessions/4242.json`
+
+test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
+  const files: Files = {}
+  const { tool } = await sharing($, on, files)
+
+  await tool(30, 1)
+  await tool(41, 1)
+
+  expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: 41, burst: true })
+})
+
+test('[Success] When: only a usage burst goes out ; Should: write once more with the same points', async ($, on) => {
+  const files: Files = {}
+  const burst = { latches: { five_hour: { isOn: true, belowSince: null, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
+  const samples = { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } }
+  const { tool, counted } = await sharing($, on, files, { stored: { burst, samples } })
+
+  await tool(30, 30)
+  await tool(30, 30, 21 * MINUTE)
+  const before = counted.changes
+
+  await tool(30, 30, 6 * MINUTE)
+
+  expect([before, counted.changes]).toEqual([0, 1])
+})
+
+test('[Success] When: a limit has no reset time or an unknown kind ; Should: write no window and no extra write', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(30, [{ kind: 'spend_limit', percentUsed: 5, resetsAt: resetIn(HOUR) }])
+  await measure(30, [{ kind: 'spend_limit', percentUsed: 9, resetsAt: resetIn(HOUR) }])
+
+  expect(counted.writes).toBe(1)
+
+  await measure(30, [{ kind: 'five_hour', percentUsed: 30 }])
+
+  expect(stored(files)?.account.windows).toEqual({})
+  expect(counted.writes).toBe(2)
+})
+
+test('[Success] When: no context figure is known ; Should: write null for the percent and the tokens', async ($, on) => {
+  const files: Files = {}
+  const { $: _unused } = { $ }
+  const { clock } = await sharing($, on, files)
+
+  await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [], changed: ['context'] })
+  await clock.settle()
+
+  expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: null, tokens: null, window: 1_000_000 })
+})
+
+test('[Success] When: two measures run and 60 s pass ; Should: beat once', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, counted } = await sharing($, on, files)
+
+  await measure(30)
+  await measure(40)
+  await measure(50)
+  const before = counted.writes
+
+  await clock.advance(MINUTE)
+
+  expect(counted.writes).toBe(before + 1)
+})
+
+test('[Success] When: the session ended for another reason and a measure follows ; Should: start the heartbeat again', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+})
+
+test('[Success] When: the record holds a string startedAt and a number procStart ; Should: copy them as text', async ($, on) => {
+  const files: Files = {}
+  const { measure } = await sharing($, on, files)
+
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', procStart: 12345, startedAt: '2026-11-23T10:00:00.000Z' }))
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: '12345', startedAt: '2026-11-23T10:00:00.000Z' })
+})
+
+test('[Success] When: the record has no procStart and an unreadable startedAt ; Should: write a null procStart and the write time', async ($, on) => {
+  const files: Files = {}
+  const { measure } = await sharing($, on, files)
+
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', startedAt: 'yesterday' }))
+  await measure(30)
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null, startedAt: new Date(NOW).toISOString() })
+})
+
+test('[Success] When: the record is JSON null or text ; Should: still write with a null procStart', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  putFile(files, RECORD, 'null')
+  await measure(30)
+  await clock.advance(1000)
+  putFile(files, RECORD, '"x"')
+  await measure(31, FIVE(31))
+
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
+})
+
+test('[Fail] When: no folder variable is set ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { env: {} })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
+})
+
+test('[Fail] When: CLAUDE_PID is missing ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
+test('[Fail] When: plugin.json has no version ; Should: write nothing and log why', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { manifest: '{}' })
+
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
+})
+
+test('[Fail] When: the session id cannot be read ; Should: answer the hook and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs, live } = await sharing($, on, files)
+
+  live.isIdDown = true
+  await measure(30)
+
+  expect(counted.writes).toBe(0)
+  expect(logs.filter(line => line.startsWith('headroom: the shared file could not be updated'))).toHaveLength(1)
+})
+
+test('[Fail] When: the usage read fails at the heartbeat ; Should: log the heartbeat and beat again', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, logs, live } = await sharing($, on, files)
+
+  await measure(30)
+  live.isUsageDown = true
+  await clock.advance(MINUTE)
+  live.isUsageDown = false
+  await clock.advance(MINUTE)
+
+  expect(logs.filter(line => line.startsWith('headroom: the shared file heartbeat failed'))).toHaveLength(1)
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + 2 * MINUTE).toISOString())
+})
+
+test('[Success] When: a session ends that never wrote ; Should: touch no file', async ($, on) => {
+  const files: Files = {}
+  const { end, counted } = await sharing($, on, files)
+
+  await end('other')
+
+  expect(counted.writes).toBe(0)
 })
