@@ -1645,6 +1645,16 @@ test('a broken stored burst state is ignored and logged', async ($, on) => {
   expect(logs).toContain('headroom: its stored burst state is unreadable: {"latches":"x"}')
 })
 
+test('[Success] When: a stored lit burst has no lit time, as an older version wrote it ; Should: log it once as unreadable and start dark', async ($, on) => {
+  const burst = { latches: { five_hour: { isOn: LIT_5H.isOn, belowSince: LIT_5H.belowSince, told: LIT_5H.told } }, held: {} }
+  const { logs, tool } = await startWith($, on, { context: 30, used: 30 }, { samples: SPIKE_SAMPLES, burst })
+
+  const ran = await tool(30, 30)
+
+  expect(about(logs, ['headroom: its stored burst state'])).toEqual([`headroom: its stored burst state is unreadable: ${JSON.stringify(burst)}`])
+  expect(ran.additionalContext).toEqual([BURST_5H])
+})
+
 const A = 'agentaaa1111'
 const B = 'agentbbb2222'
 
