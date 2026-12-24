@@ -2740,7 +2740,7 @@ const FIVE = (used: number): SessionRateLimit[] => [{ kind: 'five_hour', percent
 
 test('[Success] When: the first measure arrives ; Should: write the session, the windows and the writer, then publish the same text', async ($, on) => {
   const files: Files = {}
-  const { measure } = await sharing($, on, files)
+  const { measure, logs } = await sharing($, on, files)
 
   await measure(30, FIVE(30))
 
@@ -2762,21 +2762,23 @@ test('[Success] When: the first measure arrives ; Should: write the session, the
     },
   })
   expect(files[PUBLISHED_FILE]?.text).toBe(files[STATE_FILE]?.text)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a second measure keeps the same whole points ; Should: write nothing', async ($, on) => {
   const files: Files = {}
-  const { measure, counted } = await sharing($, on, files)
+  const { measure, counted, logs } = await sharing($, on, files)
 
   await measure(30, FIVE(30))
   await measure(30, FIVE(30.6))
 
   expect(counted.writes).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a window moves from 30% to 31% ; Should: write the new point', async ($, on) => {
   const files: Files = {}
-  const { measure, counted, clock } = await sharing($, on, files)
+  const { measure, counted, clock, logs } = await sharing($, on, files)
 
   await measure(30, FIVE(30))
   await clock.advance(1000)
@@ -2784,27 +2786,30 @@ test('[Success] When: a window moves from 30% to 31% ; Should: write the new poi
 
   expect(counted.writes).toBe(2)
   expect(stored(files)?.account.windows.five_hour?.used).toBe(31)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the context level changes ; Should: write the new level', async ($, on) => {
   const files: Files = {}
-  const { measure, counted } = await sharing($, on, files)
+  const { measure, counted, logs } = await sharing($, on, files)
 
   await measure(40)
   await measure(50)
 
   expect(counted.writes).toBe(2)
   expect(stored(files)?.sessions['sess-1']?.context.level).toBe('warm')
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session starts waiting on the person ; Should: write the waiting state', async ($, on) => {
   const files: Files = {}
-  const { measure } = await sharing($, on, files)
+  const { measure, logs } = await sharing($, on, files)
 
   await measure(30)
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
 
   expect(stored(files)?.sessions['sess-1']?.state).toBe('waiting')
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 const setFive = (files: Files, used: number, updatedAt: number): void => {
@@ -2818,17 +2823,18 @@ const setFive = (files: Files, used: number, updatedAt: number): void => {
 
 test('[Success] When: a measure writes a window ; Should: stamp the window with the clock of the writer', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   await clock.advance(1000)
   await measure(30, FIVE(30))
 
   expect(stored(files)?.account.windows.five_hour?.updatedAt).toBe(new Date(NOW + 1000).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: an idle session at 40 beats over a newer file window at 60 ; Should: leave the window at 60', async ($, on) => {
   const files: Files = {}
-  const { measure, clock, live } = await sharing($, on, files)
+  const { measure, clock, live, logs } = await sharing($, on, files)
 
   live.limits = FIVE(40)
   await measure(30, FIVE(40))
@@ -2836,11 +2842,12 @@ test('[Success] When: an idle session at 40 beats over a newer file window at 60
   await clock.advance(MINUTE)
 
   expect(stored(files)?.account.windows.five_hour?.used).toBe(60)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: an idle session at 40 beats over a file window at 30 ; Should: leave the window at 30', async ($, on) => {
   const files: Files = {}
-  const { measure, clock, live } = await sharing($, on, files)
+  const { measure, clock, live, logs } = await sharing($, on, files)
 
   live.limits = FIVE(40)
   await measure(30, FIVE(40))
@@ -2848,11 +2855,12 @@ test('[Success] When: an idle session at 40 beats over a file window at 30 ; Sho
   await clock.advance(MINUTE)
 
   expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the state changes while the file window is at 30 and the session read 40 ; Should: leave the window at 30', async ($, on) => {
   const files: Files = {}
-  const { measure, live } = await sharing($, on, files)
+  const { measure, live, logs } = await sharing($, on, files)
 
   live.limits = FIVE(40)
   await measure(30, FIVE(40))
@@ -2860,11 +2868,12 @@ test('[Success] When: the state changes while the file window is at 30 and the s
   await $.session.state({ status: 'busy' })
 
   expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entry 151 s behind the newest', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   record(files, 9001, 'late')
   record(files, 9002, 'fresh')
@@ -2874,6 +2883,7 @@ test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entr
 
   expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['fresh', 'sess-1'])
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the record of an entry does not exist ; Should: remove that entry on the beat and log nothing', async ($, on) => {
@@ -2923,7 +2933,7 @@ test('[Fail] When: the record of another live session is half written at a beat 
 
 test('[Success] When: a record names another session ; Should: remove that entry on the beat', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   record(files, 9001, 'someone-else')
   seed(files, { reused: entry(1000, { pid: 9001 }) })
@@ -2931,11 +2941,12 @@ test('[Success] When: a record names another session ; Should: remove that entry
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: every entry is a day old and cleanupPeriodDays is 1 ; Should: remove the other entry and keep its own', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files, { days: 1 })
+  const { measure, clock, logs } = await sharing($, on, files, { days: 1 })
 
   record(files, 9001, 'old')
   seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
@@ -2943,11 +2954,12 @@ test('[Success] When: every entry is a day old and cleanupPeriodDays is 1 ; Shou
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: every entry is a day old and cleanupPeriodDays is 30 ; Should: keep the other entry', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files, { days: 30 })
+  const { measure, clock, logs } = await sharing($, on, files, { days: 30 })
 
   record(files, 9001, 'old')
   seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
@@ -2955,11 +2967,12 @@ test('[Success] When: every entry is a day old and cleanupPeriodDays is 30 ; Sho
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['old', 'sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session ends for another reason ; Should: remove its entry and stop the heartbeat', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, counted } = await sharing($, on, files)
+  const { measure, end, clock, counted, logs } = await sharing($, on, files)
 
   await measure(30)
   await end('other')
@@ -2969,11 +2982,12 @@ test('[Success] When: the session ends for another reason ; Should: remove its e
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual([])
   expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session is cleared ; Should: remove the old entry, keep the heartbeat and write the new id at its next write', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, who } = await sharing($, on, files)
+  const { measure, end, clock, who, logs } = await sharing($, on, files)
 
   await measure(30)
   await end('clear')
@@ -2985,6 +2999,7 @@ test('[Success] When: the session is cleared ; Should: remove the old entry, kee
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
   expect(stored(files)?.sessions['sess-2']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Fail] When: the disk refuses every write ; Should: answer every hook as before and log one line per failure', async ($, on) => {
@@ -3009,20 +3024,22 @@ test('[Success] When: no measure has run ; Should: touch and read no file before
   await clock.advance(1)
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: an idle session runs with no measure ; Should: have its entry after 60 s', async ($, on) => {
   const files: Files = {}
-  const { clock } = await sharing($, on, files)
+  const { clock, logs } = await sharing($, on, files)
 
   await clock.advance(MINUTE)
 
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session is resumed under a new id ; Should: keep the heartbeat and write the new id at the next beat', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, who } = await sharing($, on, files)
+  const { measure, end, clock, who, logs } = await sharing($, on, files)
 
   await measure(30)
   await end('resume')
@@ -3031,21 +3048,23 @@ test('[Success] When: the session is resumed under a new id ; Should: keep the h
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: session.start runs a second time ; Should: keep one heartbeat', async ($, on) => {
   const files: Files = {}
-  const { clock, counted } = await sharing($, on, files)
+  const { clock, counted, logs } = await sharing($, on, files)
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(MINUTE)
 
   expect(counted.writes).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: an idle session ends for another reason ; Should: stop the heartbeat it started at start', async ($, on) => {
   const files: Files = {}
-  const { end, clock, counted } = await sharing($, on, files)
+  const { end, clock, counted, logs } = await sharing($, on, files)
 
   await clock.advance(MINUTE)
 
@@ -3057,21 +3076,23 @@ test('[Success] When: an idle session ends for another reason ; Should: stop the
   await clock.advance(5 * MINUTE)
 
   expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a new session writes ; Should: take startedAt from the session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, live } = await sharing($, on, files)
+  const { measure, live, logs } = await sharing($, on, files)
 
   live.startedAt = NOW - 2 * HOUR
   await measure(30)
 
   expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a new id writes after a clear ; Should: take startedAt from the new session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, who, live } = await sharing($, on, files)
+  const { measure, end, clock, who, live, logs } = await sharing($, on, files)
 
   await measure(30)
   await clock.advance(5000)
@@ -3083,11 +3104,12 @@ test('[Success] When: a new id writes after a clear ; Should: take startedAt fro
   await measure(31)
 
   expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5018).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a new id writes after a resume ; Should: take startedAt from the new session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, who, live } = await sharing($, on, files)
+  const { measure, end, clock, who, live, logs } = await sharing($, on, files)
 
   await measure(30)
   await clock.advance(5000)
@@ -3099,11 +3121,12 @@ test('[Success] When: a new id writes after a resume ; Should: take startedAt fr
   await measure(31)
 
   expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW - 3 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: session.start runs a second time and the session writes again ; Should: keep startedAt from the session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, live } = await sharing($, on, files)
+  const { measure, live, logs } = await sharing($, on, files)
 
   live.startedAt = NOW - 2 * HOUR
   await measure(30)
@@ -3111,23 +3134,25 @@ test('[Success] When: session.start runs a second time and the session writes ag
   await measure(31)
 
   expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
   const files: Files = {}
-  const { tool } = await sharing($, on, files)
+  const { tool, logs } = await sharing($, on, files)
 
   await tool(30, 1)
   await tool(41, 1)
 
   expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: 41, burst: true })
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: only a usage burst goes out ; Should: write once more with the same points', async ($, on) => {
   const files: Files = {}
   const burst = { latches: { five_hour: { isOn: true, belowSince: null, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
   const samples = { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } }
-  const { tool, counted } = await sharing($, on, files, { stored: { burst, samples } })
+  const { tool, counted, logs } = await sharing($, on, files, { stored: { burst, samples } })
 
   await tool(30, 30)
   await tool(30, 30, 21 * MINUTE)
@@ -3136,11 +3161,12 @@ test('[Success] When: only a usage burst goes out ; Should: write once more with
   await tool(30, 30, 6 * MINUTE)
 
   expect([before, counted.changes]).toEqual([0, 1])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a limit has no reset time or an unknown kind ; Should: write no window and no extra write', async ($, on) => {
   const files: Files = {}
-  const { measure, counted } = await sharing($, on, files)
+  const { measure, counted, logs } = await sharing($, on, files)
 
   await measure(30)
   await measure(30, [{ kind: 'spend_limit', percentUsed: 5, resetsAt: resetIn(HOUR) }])
@@ -3152,21 +3178,23 @@ test('[Success] When: a limit has no reset time or an unknown kind ; Should: wri
 
   expect(stored(files)?.account.windows).toEqual({})
   expect(counted.writes).toBe(2)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: no context figure is known ; Should: write null for the percent and the tokens', async ($, on) => {
   const files: Files = {}
-  const { clock } = await sharing($, on, files)
+  const { clock, logs } = await sharing($, on, files)
 
   await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [], changed: ['context'] })
   await clock.settle()
 
   expect(stored(files)?.sessions['sess-1']?.context).toMatchObject({ percent: null, tokens: null, window: 1_000_000 })
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: two measures run and 60 s pass ; Should: beat once', async ($, on) => {
   const files: Files = {}
-  const { measure, clock, counted } = await sharing($, on, files)
+  const { measure, clock, counted, logs } = await sharing($, on, files)
 
   await measure(30)
   await measure(40)
@@ -3176,11 +3204,12 @@ test('[Success] When: two measures run and 60 s pass ; Should: beat once', async
   await clock.advance(MINUTE)
 
   expect(counted.writes).toBe(before + 1)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session ended for another reason and a measure follows ; Should: start the heartbeat again', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock } = await sharing($, on, files)
+  const { measure, end, clock, logs } = await sharing($, on, files)
 
   await measure(30)
   await end('other')
@@ -3188,31 +3217,34 @@ test('[Success] When: the session ended for another reason and a measure follows
   await clock.advance(MINUTE)
 
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the record holds a number procStart ; Should: copy it as text', async ($, on) => {
   const files: Files = {}
-  const { measure } = await sharing($, on, files)
+  const { measure, logs } = await sharing($, on, files)
 
   putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', procStart: 12345 }))
   await measure(30)
 
   expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: '12345' })
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the record has no procStart ; Should: write a null procStart', async ($, on) => {
   const files: Files = {}
-  const { measure } = await sharing($, on, files)
+  const { measure, logs } = await sharing($, on, files)
 
   putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1' }))
   await measure(30)
 
   expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the record is JSON null or text ; Should: still write with a null procStart', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   putFile(files, RECORD, 'null')
   await measure(30)
@@ -3221,6 +3253,7 @@ test('[Success] When: the record is JSON null or text ; Should: still write with
   await measure(31, FIVE(31))
 
   expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Fail] When: no folder variable is set ; Should: write nothing and log why', async ($, on) => {
@@ -3275,12 +3308,13 @@ test('[Fail] When: plugin.json has no version and three minutes pass ; Should: l
 
 test('[Success] When: two measures write ; Should: read the Claude Code record once', async ($, on) => {
   const files: Files = {}
-  const { measure, counted } = await sharing($, on, files)
+  const { measure, counted, logs } = await sharing($, on, files)
 
   await measure(30)
   await measure(50)
 
   expect([counted.writes, counted.reads]).toEqual([2, 2])
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Fail] When: CLAUDE_PID is missing and two measures run ; Should: write nothing and log one line', async ($, on) => {
@@ -3387,16 +3421,17 @@ test('[Fail] When: the usage read fails at the heartbeat ; Should: log the heart
 
 test('[Success] When: a session ends that never wrote ; Should: touch no file', async ($, on) => {
   const files: Files = {}
-  const { end, counted } = await sharing($, on, files)
+  const { end, counted, logs } = await sharing($, on, files)
 
   await end('other')
 
   expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: several measures run ; Should: read the record and the manifest once and the settings only at a beat', async ($, on) => {
   const files: Files = {}
-  const { measure, counted, clock } = await sharing($, on, files)
+  const { measure, counted, clock, logs } = await sharing($, on, files)
 
   await measure(30)
   await measure(31)
@@ -3407,11 +3442,12 @@ test('[Success] When: several measures run ; Should: read the record and the man
   await clock.advance(MINUTE)
 
   expect(counted.settings).toBe(1)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session ends twice ; Should: remove its entry once', async ($, on) => {
   const files: Files = {}
-  const { measure, end, counted } = await sharing($, on, files)
+  const { measure, end, counted, logs } = await sharing($, on, files)
 
   await measure(30)
   await end('other')
@@ -3420,11 +3456,12 @@ test('[Success] When: the session ends twice ; Should: remove its entry once', a
   await end('other')
 
   expect(counted.writes).toBe(after)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: a window reset time moves with the same points ; Should: write the new reset time', async ($, on) => {
   const files: Files = {}
-  const { measure, counted, clock } = await sharing($, on, files)
+  const { measure, counted, clock, logs } = await sharing($, on, files)
 
   await measure(30, FIVE(30))
   await clock.advance(1000)
@@ -3432,6 +3469,7 @@ test('[Success] When: a window reset time moves with the same points ; Should: w
 
   expect(counted.writes).toBe(2)
   expect(stored(files)?.account.windows.five_hour?.resetsAt).toBe(resetIn(5 * HOUR))
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Fail] When: the usage read fails after a state change ; Should: answer the hook and log one line', async ($, on) => {
