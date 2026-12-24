@@ -2,6 +2,9 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, ToolCallResult, TurnUsage } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
+import { parseShared } from './state'
+import type { SessionEntry, Shared } from './state'
+
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 23, 12)
 const resetIn = (ms: number) => new Date(NOW + ms).toISOString()
@@ -2594,4 +2597,304 @@ test('[Success] When: a pace hit asks before a tool call ; Should: give the reas
   await call('a')
 
   expect(asked[0]).toContain('headroom: 5h pace hot +62%, out in 35m:')
+})
+
+type Files = Record<string, { text: string; version: number }>
+
+const CFG = '/cfg'
+const STATE_FILE = `${CFG}/headroom/state.json`
+const PUBLISHED_FILE = `${CFG}/headroom/headroom.json`
+const MINUTE = 60_000
+
+const putFile = (files: Files, path: string, text: string): void => {
+  files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
+}
+
+const stored = (files: Files): Shared | null => {
+  const parsed = parseShared(files[STATE_FILE]?.text ?? '')
+
+  return parsed.kind === 'ok' ? parsed.doc : null
+}
+
+const entry = (ageMs: number, extra: Partial<SessionEntry> = {}): SessionEntry => ({
+  pid: 4242,
+  procStart: '98765',
+  cwd: '/work',
+  startedAt: new Date(NOW - HOUR).toISOString(),
+  aliveAt: new Date(NOW - ageMs).toISOString(),
+  updatedAt: new Date(NOW - ageMs).toISOString(),
+  state: 'idle',
+  context: { percent: 10, tokens: 100_000, window: 1_000_000, level: 'ok', fresh: null, burst: false },
+  cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
+  ...extra,
+})
+
+const record = (files: Files, pid: number, sessionId: string): void => {
+  putFile(files, `${CFG}/sessions/${pid}.json`, JSON.stringify({ pid, sessionId, procStart: '98765', startedAt: NOW - HOUR }))
+}
+
+const seed = (files: Files, sessions: Record<string, SessionEntry>): void => {
+  putFile(files, STATE_FILE, JSON.stringify({ version: 1, writer: '1.2.0', account: { windows: {} }, sessions, history: {} }))
+}
+
+const sharing = async ($: Engine, on: On, files: Files, extra: { days?: number; refuseWrites?: boolean } = {}) => {
+  const clock = mock.clock(on, { now: NOW })
+  const logs: string[] = []
+  const counted = { writes: 0 }
+  const who = { id: 'sess-1' }
+
+  mock.env(on, { CLAUDE_CONFIG_DIR: CFG })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
+  on('session.id', () => ({ value: who.id }))
+  on('session.cwd', () => ({ value: '/work' }))
+  on('settings.read', () => ({ value: { cleanupPeriodDays: extra.days } }))
+  on('fs.exists', (_, e) => ({ value: files[e.path] !== undefined }))
+  on('fs.stat', (_, e) =>
+    files[e.path] === undefined
+      ? { deny: 'ENOENT' }
+      : { value: { kind: 'file' as const, size: files[e.path]?.text.length ?? 0, mtimeMs: NOW, isLink: false, version: files[e.path]?.version } },
+  )
+  on('fs.read', (_, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: '{"version":"1.2.0"}' }
+    }
+
+    return files[e.path] === undefined ? { deny: 'ENOENT' } : { value: files[e.path]?.text ?? '' }
+  })
+  on('fs.write', (_, e) => {
+    if (e.path === STATE_FILE) {
+      counted.writes += 1
+    }
+
+    if (extra.refuseWrites === true && e.path === STATE_FILE) {
+      return { deny: 'disk full' }
+    }
+
+    const current = files[e.path]?.version ?? 0
+
+    if (current !== e.ifVersion) {
+      return { value: { isSet: false, version: current } }
+    }
+
+    putFile(files, e.path, e.text)
+
+    return { value: { isSet: true, version: files[e.path]?.version ?? 0 } }
+  })
+  on('fs.copy', (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+
+    return { value: undefined }
+  })
+  on('fs.rename', (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+    delete files[e.from]
+
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  usage(on, 30, [])
+  await start(on, $)
+  record(files, 4242, 'sess-1')
+
+  return {
+    logs,
+    counted,
+    who,
+    clock,
+    measure: (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
+      $.session.measure({ context: { window: 1_000_000, tokens: (percent ?? 0) * 10_000, percent }, rateLimits, changed: ['context'] }),
+    end: (reason: 'clear' | 'other') => $.session.end({ reason, sessionId: who.id, resume: { id: who.id } }),
+  }
+}
+
+const FIVE = (used: number): SessionRateLimit[] => [{ kind: 'five_hour', percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
+
+test('[Success] When: the first measure arrives ; Should: write the session, the windows and the writer, then publish the same text', async ($, on) => {
+  const files: Files = {}
+  const { measure } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+
+  expect(stored(files)).toMatchObject({
+    version: 1,
+    writer: '1.2.0',
+    account: { windows: { five_hour: { used: 30, resetsAt: resetIn(2.5 * HOUR), atReset: null, rate: null, pace: null, level: null, outAt: null, burst: null } } },
+    sessions: {
+      'sess-1': {
+        pid: 4242,
+        procStart: '98765',
+        cwd: '/work',
+        startedAt: new Date(NOW - HOUR).toISOString(),
+        aliveAt: new Date(NOW).toISOString(),
+        state: 'idle',
+        context: { percent: 30, tokens: 300_000, window: 1_000_000, level: 'ok', fresh: null, burst: false },
+        cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
+      },
+    },
+  })
+  expect(files[PUBLISHED_FILE]?.text).toBe(files[STATE_FILE]?.text)
+})
+
+test('[Success] When: a second measure keeps the same whole points ; Should: write nothing', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await measure(30, FIVE(30.6))
+
+  expect(counted.writes).toBe(1)
+})
+
+test('[Success] When: a window moves from 30% to 31% ; Should: write the new point', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await clock.advance(1000)
+  await measure(30, FIVE(31))
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(31)
+})
+
+test('[Success] When: the context level changes ; Should: write the new level', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted } = await sharing($, on, files)
+
+  await measure(40)
+  await measure(50)
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.sessions['sess-1']?.context.level).toBe('warm')
+})
+
+test('[Success] When: the session starts waiting on the person ; Should: write the waiting state', async ($, on) => {
+  const files: Files = {}
+  const { measure } = await sharing($, on, files)
+
+  await measure(30)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+
+  expect(stored(files)?.sessions['sess-1']?.state).toBe('waiting')
+})
+
+test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entry 151 s behind the newest', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  record(files, 9001, 'late')
+  record(files, 9002, 'fresh')
+  seed(files, { late: entry(151_000, { pid: 9001 }), fresh: entry(149_000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['fresh', 'sess-1'])
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+})
+
+test('[Success] When: the record of an entry cannot be read ; Should: remove that entry on the beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  record(files, 9002, 'kept')
+  seed(files, { ghost: entry(1000, { pid: 9001 }), kept: entry(1000, { pid: 9002 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['kept', 'sess-1'])
+})
+
+test('[Success] When: a record names another session ; Should: remove that entry on the beat', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files)
+
+  record(files, 9001, 'someone-else')
+  seed(files, { reused: entry(1000, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+})
+
+test('[Success] When: every entry is a day old and cleanupPeriodDays is 1 ; Should: remove the other entry and keep its own', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files, { days: 1 })
+
+  record(files, 9001, 'old')
+  seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
+})
+
+test('[Success] When: every entry is a day old and cleanupPeriodDays is 30 ; Should: keep the other entry', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock } = await sharing($, on, files, { days: 30 })
+
+  record(files, 9001, 'old')
+  seed(files, { 'sess-1': entry(2 * 24 * HOUR), old: entry(2 * 24 * HOUR, { pid: 9001 }) })
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {}).sort()).toEqual(['old', 'sess-1'])
+})
+
+test('[Success] When: the session ends for another reason ; Should: remove its entry and stop the heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, counted } = await sharing($, on, files)
+
+  await measure(30)
+  await end('other')
+  const after = counted.writes
+
+  await clock.advance(5 * MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual([])
+  expect(counted.writes).toBe(after)
+})
+
+test('[Success] When: the session is cleared ; Should: remove the old entry, write the new id at its first write and keep the heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, clock, who } = await sharing($, on, files)
+
+  await measure(30)
+  await end('clear')
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual([])
+
+  who.id = 'sess-2'
+  record(files, 4242, 'sess-2')
+  await measure(30)
+  await clock.advance(MINUTE)
+
+  expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
+  expect(stored(files)?.sessions['sess-2']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+})
+
+test('[Fail] When: the disk refuses every write ; Should: answer every hook as before and log one line per failure', async ($, on) => {
+  const files: Files = {}
+  const { measure, logs } = await sharing($, on, files, { refuseWrites: true })
+
+  await measure(30, FIVE(30))
+  await measure(30, FIVE(31))
+
+  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toHaveLength(2)
+  expect(files[PUBLISHED_FILE]).toBeUndefined()
+})
+
+test('[Success] When: no measure has run ; Should: touch no file and start no heartbeat', async ($, on) => {
+  const files: Files = {}
+  const { clock, counted, logs } = await sharing($, on, files)
+
+  await clock.advance(5 * MINUTE)
+
+  expect(counted.writes).toBe(0)
+  expect(logs).toEqual([])
 })

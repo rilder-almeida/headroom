@@ -20,15 +20,15 @@ export type WindowEntry = {
 /** One open session, as the shared file holds it. */
 export type SessionEntry = {
   pid: number
-  procStart: string
+  procStart: string | null
   cwd: string
   startedAt: string
   aliveAt: string
   updatedAt: string
   state: 'busy' | 'waiting' | 'idle'
   context: {
-    percent: number
-    tokens: number
+    percent: number | null
+    tokens: number | null
     window: number
     level: string
     fresh: { percent: number; tokens: number } | null
@@ -50,7 +50,7 @@ export type Shared = {
 }
 
 /** The three files of the shared folder. */
-export type Paths = { state: string; published: string; bad: string }
+export type Paths = { root: string; state: string; published: string; bad: string }
 
 /** The answer of reading the internal file. */
 export type Parsed = { kind: 'ok'; doc: Shared } | { kind: 'unparsable' } | { kind: 'foreign' }
@@ -306,7 +306,7 @@ export const pathsOf = (env: PathEnv): Paths | null => {
 
   return folder === undefined
     ? null
-    : { state: `${folder}/headroom/state.json`, published: `${folder}/headroom/headroom.json`, bad: `${folder}/headroom/state.json.bad` }
+    : { root: folder, state: `${folder}/headroom/state.json`, published: `${folder}/headroom/headroom.json`, bad: `${folder}/headroom/state.json.bad` }
 }
 
 type Json = Record<string, unknown>
@@ -348,7 +348,7 @@ const sessionOf = (value: unknown): SessionEntry | null => {
   if (
     !isJson(value) ||
     !Number.isInteger(value.pid) ||
-    !isText(value.procStart) ||
+    !orNull(value.procStart, isText) ||
     !isText(value.cwd) ||
     !isText(value.startedAt) ||
     !isText(value.aliveAt) ||
@@ -363,8 +363,8 @@ const sessionOf = (value: unknown): SessionEntry | null => {
 
   if (
     !isJson(context) ||
-    !isNumber(context.percent) ||
-    !isNumber(context.tokens) ||
+    !orNull(context.percent, isNumber) ||
+    !orNull(context.tokens, isNumber) ||
     !isNumber(context.window) ||
     !isText(context.level) ||
     typeof context.burst !== 'boolean' ||
@@ -379,15 +379,15 @@ const sessionOf = (value: unknown): SessionEntry | null => {
 
   return {
     pid: value.pid as number,
-    procStart: value.procStart,
+    procStart: nullable(value.procStart),
     cwd: value.cwd,
     startedAt: value.startedAt,
     aliveAt: value.aliveAt,
     updatedAt: value.updatedAt,
     state: value.state as SessionEntry['state'],
     context: {
-      percent: context.percent,
-      tokens: context.tokens,
+      percent: nullable(context.percent),
+      tokens: nullable(context.tokens),
       window: context.window,
       level: context.level,
       fresh: nullable(context.fresh),

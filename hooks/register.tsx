@@ -9,6 +9,8 @@ import type { BandInput, Readings, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
 import { duration, isForecast, isSameReset, step } from './forecast'
+import { commitShared, pathsOf } from './state'
+import type { Paths, SessionEntry } from './state'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -198,7 +200,7 @@ const measureNow = async (
   config: Ladders,
   e: Pick<SessionUsage, 'context' | 'rateLimits'>,
   isToolCall: boolean,
-) => {
+): Promise<{ active: Active; lit: Latches }> => {
   const now = await $.clock.now()
   const previous = await read($, held)
   const active: Active = {
@@ -338,22 +340,214 @@ const measureNow = async (
         $.ui.log(`headroom: the burst state could not be stored: ${String(error)}`, { to: 'debug' })
       })
   }
+
+  return { active, lit }
 }
 
 let queue: Promise<unknown> = Promise.resolve()
+
+const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+  const run = queue.then(job)
+
+  queue = run.catch(() => undefined)
+
+  return run
+}
+
+type Facts = { paths: Paths; pid: number; procStart: string | null; startedAt: string | null; writer: string }
+
+const KNOWN: readonly string[] = Object.values(KIND)
+const NOTE = 'headroom: the shared file'
+const MINUTE = 60_000
+const DAY = 86_400_000
+
+let facts: Facts | null = null
+let lastShot = ''
+let beating: { cancel: () => void } | null = null
+let working: SessionEntry['state'] = 'idle'
+const written = new Set<string>()
+
+const fieldOf = (value: unknown, key: string): unknown =>
+  typeof value === 'object' && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
+
+const timeOf = (value: unknown): string | null =>
+  typeof value === 'number' || typeof value === 'string' ? new Date(value).toISOString() : null
+
+const recordOf = async ($: EngineInterface, paths: Paths, pid: number): Promise<unknown> =>
+  JSON.parse(await $.fs.read(`${paths.root}/sessions/${pid}.json`))
+
+const resolveFacts = async ($: EngineInterface): Promise<Facts> => {
+  const paths = pathsOf({
+    configDir: await $.env.get('CLAUDE_CONFIG_DIR'),
+    home: await $.env.get('HOME'),
+    userProfile: await $.env.get('USERPROFILE'),
+  })
+
+  if (paths === null) {
+    throw new Error('no folder variable is set')
+  }
+
+  const pid = Number((await $.process.hookEnv()).CLAUDE_PID)
+
+  if (!Number.isInteger(pid)) {
+    throw new Error('CLAUDE_PID is not a whole number')
+  }
+
+  const record = await recordOf($, paths, pid)
+  const procStart = fieldOf(record, 'procStart')
+  const writer = fieldOf(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)), 'version')
+
+  if (typeof writer !== 'string') {
+    throw new Error('plugin.json has no version')
+  }
+
+  return {
+    paths,
+    pid,
+    procStart: procStart === undefined || procStart === null ? null : String(procStart),
+    startedAt: timeOf(fieldOf(record, 'startedAt')),
+    writer,
+  }
+}
+
+const factsOf = async ($: EngineInterface): Promise<Facts | null> => {
+  try {
+    facts ??= await resolveFacts($)
+  } catch (error) {
+    $.ui.log(`${NOTE} could not be set up: ${String(error)}`, { to: 'debug' })
+  }
+
+  return facts
+}
+
+const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
+  const days = await $.settings.read({ key: 'cleanupPeriodDays' })
+
+  return async (entry: SessionEntry, id: string): Promise<boolean> => {
+    const record = await recordOf($, known.paths, entry.pid).catch((error: unknown) => {
+      $.ui.log(`${NOTE} drops ${id}: its Claude Code record could not be read: ${String(error)}`, { to: 'debug' })
+
+      return null
+    })
+
+    return (
+      fieldOf(record, 'sessionId') !== id || (typeof days === 'number' && now - Date.parse(entry.aliveAt) > days * DAY)
+    )
+  }
+}
+
+const shotOf = (id: string, usage: Pick<SessionUsage, 'rateLimits'>, active: Active, lit: Latches): string =>
+  JSON.stringify({
+    id,
+    state: working,
+    level: active.context?.level.name ?? 'ok',
+    windows: usage.rateLimits.filter(limit => KNOWN.includes(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]),
+    bursts: [lit.context?.isOn ?? false, ...Object.values(KIND).map(kind => lit[kind]?.isOn ?? false)],
+  })
+
+const shareNow = async (
+  $: EngineInterface,
+  config: Ladders,
+  usage: Pick<SessionUsage, 'context' | 'rateLimits'>,
+  view: { active: Active; lit: Latches },
+  isBeat: boolean,
+): Promise<void> => {
+  const known = await factsOf($)
+
+  if (known === null) {
+    return
+  }
+
+  const id = await $.session.id()
+  const now = await $.clock.now()
+  const shot = shotOf(id, usage, view.active, view.lit)
+
+  if (!isBeat && shot === lastShot) {
+    return
+  }
+
+  lastShot = shot
+  written.add(id)
+  const stamp = new Date(now).toISOString()
+  const session: SessionEntry = {
+    pid: known.pid,
+    procStart: known.procStart,
+    cwd: await $.session.cwd(),
+    startedAt: known.startedAt ?? stamp,
+    aliveAt: stamp,
+    updatedAt: stamp,
+    state: working,
+    context: {
+      percent: usage.context.percent ?? null,
+      tokens: usage.context.tokens ?? null,
+      window: usage.context.window,
+      level: view.active.context?.level.name ?? 'ok',
+      fresh: null,
+      burst: view.lit.context?.isOn ?? false,
+    },
+    cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
+  }
+  const windows = Object.fromEntries(
+    usage.rateLimits.flatMap(limit => (limit.resetsAt === undefined ? [] : [[limit.kind, { used: limit.percentUsed, resetsAt: limit.resetsAt }]])),
+  )
+
+  await commitShared(
+    $,
+    known.paths,
+    { id, session, windows, readAt: now, isBeat },
+    isBeat ? await staleOf($, known, now) : () => Promise.resolve(false),
+    known.writer,
+    config.tuning,
+  )
+
+  beating ??= $.clock.every(MINUTE, () => {
+    enqueue(async () => {
+      const latest = await $.session.usage()
+
+      await shareNow($, config, latest, { active: await read($, levels), lit: await read($, latches) }, true)
+    }).catch((error: unknown) => {
+      $.ui.log(`${NOTE} heartbeat failed: ${String(error)}`, { to: 'debug' })
+    })
+  })
+}
+
+const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<void> => {
+  const usage = await $.session.usage()
+
+  await shareNow($, config, usage, { active: await read($, levels), lit: await read($, latches) }, false)
+}
+
+const leave = async ($: EngineInterface, config: Ladders, id: string): Promise<void> => {
+  const known = await factsOf($)
+
+  if (known === null) {
+    return
+  }
+
+  lastShot = ''
+  await commitShared(
+    $,
+    known.paths,
+    { id, session: null, windows: {}, readAt: await $.clock.now(), isBeat: false },
+    () => Promise.resolve(false),
+    known.writer,
+    config.tuning,
+  )
+}
 
 const measure = (
   $: EngineInterface,
   config: Ladders,
   e: Pick<SessionUsage, 'context' | 'rateLimits'>,
   isToolCall = false,
-) => {
-  const run = queue.then(() => measureNow($, config, e, isToolCall))
+) =>
+  enqueue(async () => {
+    const view = await measureNow($, config, e, isToolCall)
 
-  queue = run.catch(() => undefined)
-
-  return run
-}
+    await shareNow($, config, e, view, false).catch((error: unknown) => {
+      $.ui.log(`${NOTE} could not be updated: ${String(error)}`, { to: 'debug' })
+    })
+  })
 
 const begin = async ($: EngineInterface, id: string) => {
   if ((await read($, implementers))[id] !== undefined) {
@@ -396,8 +590,6 @@ const notesFor = async ($: EngineInterface, id: string): Promise<string> => {
 
   return notesOf(idle, now, ms => clockAt(ms, now, offset))
 }
-
-const MINUTE = 60_000
 
 let ticking: { cancel: () => void } | null = null
 let tracks = 0
@@ -557,7 +749,25 @@ export const register: Register = (on, options) => {
       timer?.cancel()
       timer = null
       await update($, armedFor, () => null)
+    } else {
+      beating?.cancel()
+      beating = null
     }
+
+    if (written.delete(e.sessionId)) {
+      await enqueue(() => leave($, config, e.sessionId)).catch((error: unknown) => {
+        $.ui.log(`${NOTE} could not drop its entry: ${String(error)}`, { to: 'debug' })
+      })
+    }
+
+    return next(e)
+  })
+
+  on('session.state', async ($, e, next) => {
+    working = e.status
+    await enqueue(() => shareAfterState($, config)).catch((error: unknown) => {
+      $.ui.log(`${NOTE} could not be updated: ${String(error)}`, { to: 'debug' })
+    })
 
     return next(e)
   })

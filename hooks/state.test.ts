@@ -49,12 +49,13 @@ test('pathsOf names the three files from the folder variables', () => {
     [
       '[Success] When: CLAUDE_CONFIG_DIR is set ; Should: use it before the others',
       { configDir: '/cfg', home: '/home/u', userProfile: 'C:/u' },
-      { state: '/cfg/headroom/state.json', published: '/cfg/headroom/headroom.json', bad: '/cfg/headroom/state.json.bad' },
+      { root: '/cfg', state: '/cfg/headroom/state.json', published: '/cfg/headroom/headroom.json', bad: '/cfg/headroom/state.json.bad' },
     ],
     [
       '[Success] When: only HOME is set ; Should: use its .claude folder',
       { home: '/home/u' },
       {
+        root: '/home/u/.claude',
         state: '/home/u/.claude/headroom/state.json',
         published: '/home/u/.claude/headroom/headroom.json',
         bad: '/home/u/.claude/headroom/state.json.bad',
@@ -64,6 +65,7 @@ test('pathsOf names the three files from the folder variables', () => {
       '[Success] When: only USERPROFILE is set ; Should: use its .claude folder',
       { userProfile: 'C:/u' },
       {
+        root: 'C:/u/.claude',
         state: 'C:/u/.claude/headroom/state.json',
         published: 'C:/u/.claude/headroom/headroom.json',
         bad: 'C:/u/.claude/headroom/state.json.bad',
@@ -100,6 +102,19 @@ test('parseShared checks each part alone', () => {
         doc({ account: { windows: { five_hour: window5, seven_day: { ...window5, used: '30' } as unknown as WindowEntry } } }),
       ),
       ok(doc()),
+    ],
+    [
+      '[Success] When: the context figures and procStart are null ; Should: keep the session with null values',
+      JSON.stringify(
+        doc({
+          sessions: { a: { ...session, procStart: null, context: { ...session.context, percent: null, tokens: null } } },
+        }),
+      ),
+      ok(
+        doc({
+          sessions: { a: { ...session, procStart: null, context: { ...session.context, percent: null, tokens: null } } },
+        }),
+      ),
     ],
     [
       '[Success] When: a window kind is unknown ; Should: drop it',
