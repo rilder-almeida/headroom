@@ -155,6 +155,11 @@ test('parseShared checks each part alone', () => {
       ok({ ...two(), history: { five_hour: [3, 4, 5, 6].map(entry) } }),
     ],
     ['[Success] When: the writer is text ; Should: keep it', set(['writer'], '9.9.9'), ok({ ...two(), writer: '9.9.9' })],
+    [
+      '[Success] When: a window used is too large to be finite ; Should: lose that window alone',
+      JSON.stringify(two()).replace('"used":30.5', '"used":1e999'),
+      ok(dropped('window five_hour')),
+    ],
     ['[Success] When: a session is a string ; Should: lose that session alone', set(SESSION_A, 'x'), ok(dropped('session a'))],
     ['[Success] When: a session pid is a string ; Should: lose that session alone', set([...SESSION_A, 'pid'], '4242'), ok(dropped('session a'))],
     ['[Success] When: a session pid is not whole ; Should: lose that session alone', set([...SESSION_A, 'pid'], 1.5), ok(dropped('session a'))],
@@ -423,6 +428,12 @@ test('isBehind compares an entry with the newest heartbeat', () => {
     ],
     ['[Success] When: a crashed entry sits beside a fresh one ; Should: be behind', alive(-10 * 60 * SEC), [alive(-10 * 60 * SEC), alive(0)], true],
     ['[Success] When: the entry is alone ; Should: not be behind', alive(-HOUR), [alive(-HOUR)], false],
+    [
+      '[Success] When: a neighbour heartbeat does not parse ; Should: compare with the newest that does',
+      alive(-151 * SEC),
+      [alive(-151 * SEC), alive(0), alive(0, { aliveAt: 'later' })],
+      true,
+    ],
     ['[Fail] When: the heartbeat time does not parse ; Should: be behind', alive(0, { aliveAt: 'later' }), [alive(0)], true],
   ] as const) {
     expect(isBehind(entry, all), name).toBe(expected)
@@ -454,11 +465,13 @@ const idsIn = (files: Files, path: string): string[] => {
 
 const disk = (files: Files, injects: readonly Inject[], denied: Event | null) => {
   const logs: string[] = []
+  const counted = { writes: 0 }
   const seen: Record<string, number> = {}
   const served = (event: Event, path: string): string | undefined => {
     const key = `${event} ${path}`
 
     seen[key] = (seen[key] ?? 0) + 1
+    counted.writes += event === 'write' && path === STATE ? 1 : 0
 
     if (denied === event && path === STATE) {
       throw new Error(`${event} refused`)
@@ -478,6 +491,7 @@ const disk = (files: Files, injects: readonly Inject[], denied: Event | null) =>
 
   return {
     logs,
+    counted,
     $: {
       fs: {
         exists: (path: string) => {
@@ -576,7 +590,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: false }),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
     ],
     [
       '[Success] When: another session writes between the read and the write ; Should: read again and keep both changes',
@@ -585,7 +599,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 2 },
     ],
     [
       '[Success] When: a read catches a write half done and the second stat shows a new version ; Should: retry and set nothing aside',
@@ -594,7 +608,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
     ],
     [
       '[Success] When: the file stays unparsable ; Should: set the old text aside and write fresh',
@@ -603,7 +617,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: 'garbage', logs: 1, says: 'it was unparsable', asked: 0 },
+      { sessions: ['me'], isPublished: true, bad: 'garbage', logs: 1, says: 'it was unparsable', asked: 0, writes: 1 },
     ],
     [
       '[Success] When: the file has version 2 ; Should: set it aside whole and write fresh',
@@ -612,7 +626,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1, says: 'it was foreign', asked: 0 },
+      { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1, says: 'it was foreign', asked: 0, writes: 1 },
     ],
     [
       '[Success] When: an old temporary file is left by a crash ; Should: publish the new text over it',
@@ -621,7 +635,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'seed'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['me', 'seed'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
     ],
     [
       '[Fail] When: every write misses ; Should: give up after one miss per session plus one, and log it',
@@ -630,7 +644,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['other'], isPublished: false, bad: null, logs: 1, says: 'gave up writing', asked: 0 },
+      { sessions: ['other'], isPublished: false, bad: null, logs: 1, says: 'gave up writing', asked: 0, writes: 3 },
     ],
     [
       '[Success] When: the last write misses once fewer than the bound ; Should: land it',
@@ -639,7 +653,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 3 },
     ],
     [
       '[Success] When: state.json changes after the rename ; Should: publish the newest content',
@@ -648,7 +662,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['more', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['more', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
     ],
     [
       '[Fail] When: state.json keeps changing after every rename ; Should: stop publishing and log it',
@@ -657,7 +671,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['n3'], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0 },
+      { sessions: ['n3'], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1 },
     ],
     [
       '[Fail] When: state.json turns unparsable after the rename ; Should: keep the last whole publication and log it',
@@ -666,7 +680,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0 },
+      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1 },
     ],
     [
       '[Fail] When: the state write is refused ; Should: not reject and log one line',
@@ -675,7 +689,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       'write',
       change({}),
       async () => false,
-      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'write refused', asked: 0 },
+      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'write refused', asked: 0, writes: 1 },
     ],
     [
       '[Success] When: the facts mark an entry stale on a beat ; Should: remove it',
@@ -684,7 +698,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       async (_: SessionEntry, id: string) => id === 'gone',
-      { sessions: ['kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 2 },
+      { sessions: ['kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 2, writes: 1 },
     ],
     [
       '[Success] When: the facts mark an entry stale on a change that is not a beat ; Should: ask nothing and remove nothing',
@@ -693,7 +707,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => true,
-      { sessions: ['gone', 'kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0 },
+      { sessions: ['gone', 'kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
     ],
     [
       '[Fail] When: the facts cannot be judged for an entry ; Should: keep it and log why',
@@ -702,7 +716,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       () => Promise.reject(new Error('no record')),
-      { sessions: ['gone', 'me'], isPublished: true, bad: null, logs: 1, says: 'could not judge the entry of gone', asked: 1 },
+      { sessions: ['gone', 'me'], isPublished: true, bad: null, logs: 1, says: 'could not judge the entry of gone', asked: 1, writes: 1 },
     ],
     [
       '[Success] When: an entry appears after the first read ; Should: leave it for the next beat',
@@ -711,7 +725,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       async () => true,
-      { sessions: ['late', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 1 },
+      { sessions: ['late', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 1, writes: 1 },
     ],
   ] as const) {
     const files: Files = { ...start }
@@ -738,5 +752,6 @@ test('commitShared keeps the internal file and publishes it', async () => {
     expect(world.logs.length, name).toBe(expected.logs)
     expect(world.logs[0] ?? '', name).toContain(expected.says ?? '')
     expect(asked.count, name).toBe(expected.asked)
+    expect(world.counted.writes, name).toBe(expected.writes)
   }
 })

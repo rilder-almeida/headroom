@@ -367,8 +367,7 @@ let beating: { cancel: () => void } | null = null
 let working: SessionEntry['state'] = 'idle'
 const written = new Map<string, Facts>()
 
-const fieldOf = (value: unknown, key: string): unknown =>
-  typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined
+const fieldOf = (value: unknown, key: string): unknown => (value as Record<string, unknown> | null | undefined)?.[key]
 
 const timeOf = (value: unknown): string | null => {
   const ms = typeof value === 'number' || typeof value === 'string' ? new Date(value).getTime() : NaN
