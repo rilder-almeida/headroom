@@ -3216,6 +3216,17 @@ test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log on
   expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
 })
 
+test('[Fail] When: CLAUDE_PID is missing and two measures run ; Should: write nothing and log one line', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files, { hookEnv: {} })
+
+  await measure(30)
+  await measure(50)
+
+  expect(counted.writes).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+})
+
 test('[Fail] When: CLAUDE_PID is missing and session.start runs again ; Should: start no beat', async ($, on) => {
   const files: Files = {}
   const { clock, counted } = await sharing($, on, files, { hookEnv: {} })
@@ -3229,7 +3240,7 @@ test('[Fail] When: CLAUDE_PID is missing and session.start runs again ; Should: 
 
 test('[Success] When: the Claude Code record does not exist ; Should: write a null procStart and keep the heartbeat', async ($, on) => {
   const files: Files = {}
-  const { measure, clock } = await sharing($, on, files)
+  const { measure, clock, logs } = await sharing($, on, files)
 
   delete files[RECORD]
   await measure(30)
@@ -3239,6 +3250,7 @@ test('[Success] When: the Claude Code record does not exist ; Should: write a nu
   await clock.advance(MINUTE)
 
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Fail] When: hookEnv refuses once, then answers ; Should: log one line, then write the entry', async ($, on) => {

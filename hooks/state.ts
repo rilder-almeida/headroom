@@ -236,7 +236,7 @@ async function staleIds($: Disk, paths: Paths, change: Change, stale: (entry: Se
   const entries = first?.parsed.kind === 'ok' ? Object.entries(first.parsed.doc.sessions) : []
   const ids = new Set<string>()
 
-  for (const [id, entry] of change.isBeat ? entries : []) {
+  for (const [id, entry] of change.isBeat ? entries.filter(([other]) => other !== change.id) : []) {
     const isStale = await stale(entry, id).catch((error: unknown) => {
       $.ui.log(`${NOTE} could not judge the entry of ${id}: ${String(error)}`, { to: 'debug' })
 
