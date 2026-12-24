@@ -223,7 +223,7 @@ const win = (used: number, resetsIn: number, updatedAt: number): WindowEntry => 
 
 const file = (parts: Partial<Shared>): Shared => ({ version: 1, writer: '1.0.0', account: { windows: {} }, sessions: {}, history: {}, ...parts })
 
-const change = (extra: Partial<Change>): Change => ({ id: 'me', session: alive(0), windows: {}, readAt: NOW, isBeat: false, ...extra })
+const change = (extra: Partial<Change>): Change => ({ id: 'me', session: alive(0), windows: {}, now: NOW, isBeat: false, ...extra })
 
 const none = () => false
 
@@ -313,11 +313,46 @@ test('applyChange changes only what one session owns', () => {
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, 0) } } }),
     ],
     [
-      '[Success] When: resetsAt is earlier than the file window ; Should: replace the window and append nothing',
+      '[Success] When: resetsAt is earlier than a file window still ahead ; Should: refuse the reading',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
       change({ windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
       none,
-      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(20, HOUR, 0) } } }),
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+    ],
+    [
+      '[Success] When: resetsAt is earlier than a file window already past ; Should: replace the window and append nothing',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ now: NOW + 3 * HOUR, windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(20, HOUR, 3 * HOUR) } } }),
+    ],
+    [
+      '[Success] When: resetsAt is earlier than a file window that resets this moment ; Should: replace the window',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ now: NOW + 2 * HOUR, windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(20, HOUR, 2 * HOUR) } } }),
+    ],
+    [
+      '[Success] When: within the jitter a smaller used comes after the file window ; Should: keep the larger used',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR + 30 * SEC) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+    ],
+    [
+      '[Success] When: within the jitter a larger used comes before the file window time ; Should: replace the window',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
+      change({ windows: { five_hour: { used: 52, resetsAt: at(2 * HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(52, 2 * HOUR, 0) } } }),
+    ],
+    [
+      '[Success] When: within the jitter the same used comes ; Should: leave the window and its time as they were',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ windows: { five_hour: { used: 50.04, resetsAt: at(2 * HOUR) } } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
     ],
     [
       '[Success] When: resetsAt is 2 hours later ; Should: append the old window as a history entry',

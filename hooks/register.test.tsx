@@ -2824,6 +2824,51 @@ test('[Success] When: the session starts waiting on the person ; Should: write t
   expect(stored(files)?.sessions['sess-1']?.state).toBe('waiting')
 })
 
+const setFive = (files: Files, used: number, updatedAt: number): void => {
+  const doc = stored(files)
+  const five = doc?.account.windows.five_hour
+
+  if (doc !== null && five !== undefined) {
+    putFile(files, STATE_FILE, JSON.stringify({ ...doc, account: { windows: { five_hour: { ...five, used, updatedAt: new Date(updatedAt).toISOString() } } } }))
+  }
+}
+
+test('[Success] When: an idle session at 40 beats over a newer file window at 60 ; Should: leave the window at 60', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 60, NOW + 30_000)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(60)
+})
+
+test('[Success] When: an idle session at 40 beats over a file window at 30 ; Should: leave the window at 30', async ($, on) => {
+  const files: Files = {}
+  const { measure, clock, live } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 30, NOW - 30_000)
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+})
+
+test('[Success] When: the state changes while the file window is at 30 and the session read 40 ; Should: leave the window at 30', async ($, on) => {
+  const files: Files = {}
+  const { measure, live } = await sharing($, on, files)
+
+  live.limits = FIVE(40)
+  await measure(30, FIVE(40))
+  setFive(files, 30, NOW - 30_000)
+  await $.session.state({ status: 'busy' })
+
+  expect(stored(files)?.account.windows.five_hour?.used).toBe(30)
+})
+
 test('[Success] When: 60 s pass ; Should: write a new aliveAt and remove an entry 151 s behind the newest', async ($, on) => {
   const files: Files = {}
   const { measure, clock } = await sharing($, on, files)

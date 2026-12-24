@@ -62,12 +62,12 @@ const KINDS: readonly Kind[] = ['five_hour', 'seven_day']
 const STATES: readonly string[] = ['busy', 'waiting', 'idle']
 const HISTORY_LIMIT = 4
 
-/** One session's change: its entry (null removes it), the windows it read and when, and whether it is the heartbeat. */
+/** One session's change: its entry (null removes it), the windows it measured, the writer's clock, and whether it is the heartbeat. */
 export type Change = {
   id: string
   session: SessionEntry | null
   windows: Record<string, { used: number; resetsAt: string }>
-  readAt: number
+  now: number
   isBeat: boolean
 }
 
@@ -91,6 +91,16 @@ const tenth = (percent: number): number => Math.round(percent * 10) / 10
 const isListed = (list: readonly HistoryEntry[], resetsAt: string, tuning: Tuning): boolean =>
   list.some(one => isSameReset(Date.parse(one.resetsAt), Date.parse(resetsAt), tuning))
 
+const isNewer = (old: WindowEntry, reset: number, used: number, now: number, tuning: Tuning): boolean => {
+  const oldReset = Date.parse(old.resetsAt)
+
+  if (isSameReset(reset, oldReset, tuning)) {
+    return used > old.used
+  }
+
+  return reset > oldReset || oldReset <= now
+}
+
 const windowsAfter = (
   doc: Shared,
   change: Change,
@@ -108,8 +118,9 @@ const windowsAfter = (
 
     const reset = Date.parse(read.resetsAt)
     const old = windows[kind]
+    const used = tenth(read.used)
 
-    if (Number.isNaN(reset) || (old !== undefined && change.readAt <= Date.parse(old.updatedAt))) {
+    if (Number.isNaN(reset) || (old !== undefined && !isNewer(old, reset, used, change.now, tuning))) {
       continue
     }
 
@@ -121,8 +132,8 @@ const windowsAfter = (
     }
 
     windows[kind] = {
-      updatedAt: new Date(change.readAt).toISOString(),
-      used: tenth(read.used),
+      updatedAt: new Date(change.now).toISOString(),
+      used,
       resetsAt: new Date(reset).toISOString(),
       atReset: null,
       rate: null,

@@ -363,6 +363,7 @@ const DAY = 86_400_000
 
 let facts: Facts | null = null
 let lastShot = ''
+let lastWindows = ''
 let beating: { cancel: () => void } | null = null
 let working: SessionEntry['state'] = 'idle'
 const written = new Map<string, Facts>()
@@ -438,18 +439,20 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
   }
 }
 
-const shotOf = (usage: Pick<SessionUsage, 'rateLimits'>, active: Active, lit: Latches): string =>
+const windowsShotOf = (limits: SessionUsage['rateLimits']): string =>
+  JSON.stringify(limits.filter(limit => KNOWN.includes(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]))
+
+const shotOf = (active: Active, lit: Latches): string =>
   JSON.stringify({
     state: working,
     level: active.context?.level.name ?? 'ok',
-    windows: usage.rateLimits.filter(limit => KNOWN.includes(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]),
     bursts: [lit.context?.isOn ?? false, ...Object.values(KIND).map(kind => lit[kind]?.isOn ?? false)],
   })
 
 const shareNow = async (
   $: EngineInterface,
   config: Ladders,
-  usage: Pick<SessionUsage, 'context' | 'rateLimits'>,
+  usage: { context: SessionUsage['context']; rateLimits: SessionUsage['rateLimits'] | null },
   view: { active: Active; lit: Latches },
   isBeat: boolean,
 ): Promise<void> => {
@@ -461,13 +464,15 @@ const shareNow = async (
 
   const id = await $.session.id()
   const now = await $.clock.now()
-  const shot = shotOf(usage, view.active, view.lit)
+  const shot = shotOf(view.active, view.lit)
+  const windowsShot = usage.rateLimits === null ? lastWindows : windowsShotOf(usage.rateLimits)
 
-  if (!isBeat && shot === lastShot) {
+  if (!isBeat && shot === lastShot && windowsShot === lastWindows) {
     return
   }
 
   lastShot = shot
+  lastWindows = windowsShot
   written.set(id, known)
   const stamp = new Date(now).toISOString()
   const session: SessionEntry = {
@@ -489,13 +494,13 @@ const shareNow = async (
     cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
   }
   const windows = Object.fromEntries(
-    usage.rateLimits.flatMap(limit => (limit.resetsAt === undefined ? [] : [[limit.kind, { used: limit.percentUsed, resetsAt: limit.resetsAt }]])),
+    (usage.rateLimits ?? []).flatMap(limit => (limit.resetsAt === undefined ? [] : [[limit.kind, { used: limit.percentUsed, resetsAt: limit.resetsAt }]])),
   )
 
   await commitShared(
     $,
     known.paths,
-    { id, session, windows, readAt: now, isBeat },
+    { id, session, windows, now, isBeat },
     isBeat ? await staleOf($, known, now) : () => Promise.resolve(false),
     known.writer,
     config.tuning,
@@ -505,7 +510,7 @@ const shareNow = async (
     enqueue(async () => {
       const latest = await $.session.usage()
 
-      await shareNow($, config, latest, { active: await read($, levels), lit: await read($, latches) }, true)
+      await shareNow($, config, { context: latest.context, rateLimits: null }, { active: await read($, levels), lit: await read($, latches) }, true)
     }).catch((error: unknown) => {
       $.ui.log(`${NOTE} heartbeat failed: ${String(error)}`, { to: 'debug' })
     })
@@ -515,15 +520,16 @@ const shareNow = async (
 const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<void> => {
   const usage = await $.session.usage()
 
-  await shareNow($, config, usage, { active: await read($, levels), lit: await read($, latches) }, false)
+  await shareNow($, config, { context: usage.context, rateLimits: null }, { active: await read($, levels), lit: await read($, latches) }, false)
 }
 
 const leave = async ($: EngineInterface, config: Ladders, known: Facts, id: string): Promise<void> => {
   lastShot = ''
+  lastWindows = ''
   await commitShared(
     $,
     known.paths,
-    { id, session: null, windows: {}, readAt: await $.clock.now(), isBeat: false },
+    { id, session: null, windows: {}, now: await $.clock.now(), isBeat: false },
     () => Promise.resolve(false),
     known.writer,
     config.tuning,
