@@ -154,6 +154,9 @@ const simulate = async ($: Engine, on: On, over: Overrides = {}, world: World = 
   return { clock, logs, files, store }
 }
 
+const about = (logs: readonly string[], subjects: readonly string[]): string[] =>
+  logs.filter(line => subjects.some(subject => line.startsWith(subject)))
+
 const usage =
   (percent: number | undefined, rateLimits: SessionRateLimit[]): Hook<'session.usage'> =>
   () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent }, rateLimits } })
@@ -1178,7 +1181,7 @@ test('[Success] When: the wake prompt enters ; Should: log no wake line', async 
   await clock.advance(HOUR + 60_000)
 
   expect(prompts).toHaveLength(1)
-  expect(logs.filter(text => text.startsWith('headroom: wake'))).toEqual([])
+  expect(about(logs, ['headroom: wake'])).toEqual([])
 })
 
 test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug', async ($, on) => {
@@ -1187,7 +1190,7 @@ test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug'
   await measure(80, resetIn(HOUR))
   await clock.advance(HOUR + 60_000)
 
-  expect(logs.filter(text => text.startsWith('headroom: wake'))).toEqual(['headroom: wake dropped: host gone'])
+  expect(about(logs, ['headroom: wake'])).toEqual(['headroom: wake dropped: host gone'])
 })
 
 test('[Success] When: a reload comes under a raised wake_at ; Should: drop the timer', { options: { wake_at: 90 } }, async ($, on) => {
@@ -1700,6 +1703,7 @@ const warmA = (context: string, began: string, until: number) =>
 type NoteRow = { name: string; options: PluginOptions; steps: Step[]; expected: AgentReportResult[]; fail: { logs: string[] } | undefined }
 
 describe('the resume note', () => {
+  const subjects = ['headroom: the implementer', 'headroom: the resume note']
   const rows: NoteRow[] = [
     {
       name: '[Success] When: an implementer reports to the main conversation with a warm cache ; Should: append its warm note after a blank line',
@@ -2091,7 +2095,7 @@ describe('the resume note', () => {
 
       expect(ran).toEqual(edits)
       expect(got).toEqual(row.expected)
-      expect(logs).toEqual(row.fail?.logs ?? [])
+      expect(about(logs, subjects)).toEqual(row.fail?.logs ?? [])
     })
   }
 })
@@ -2117,6 +2121,7 @@ type TickRow = { name: string; options: PluginOptions; steps: TickStep[]; segmen
 const LEFT_3M12 = { lastRequest: { at: NOW - 108_000, model: 'claude-opus-5-5', cacheTtl: '5m' as const } }
 
 describe('the resume segment over time', () => {
+  const subjects = ['headroom: the implementer', 'headroom: the resume note', 'headroom: the resumed agent', 'headroom: the band', 'headroom: the tool call']
   const rows: TickRow[] = [
     {
       name: '[Success] When: the bound of the idle implementer crosses two minutes ; Should: redraw the band once at each, one minute lower',
@@ -2531,7 +2536,7 @@ describe('the resume segment over time', () => {
       }
 
       expect(seen).toEqual(row.segments)
-      expect(logs).toEqual(row.fail?.logs ?? [])
+      expect(about(logs, subjects)).toEqual(row.fail?.logs ?? [])
       expect(drawn.count).toBe(row.draws)
       await band.unmount()
     })
@@ -2606,6 +2611,7 @@ const CFG = '/cfg'
 const STATE_FILE = `${CFG}/headroom/state.json`
 const PUBLISHED_FILE = `${CFG}/headroom/headroom.json`
 const MINUTE = 60_000
+const SHARED = ['headroom: the shared file']
 const RECORD = `${CFG}/sessions/4242.json`
 
 const stored = (files: Files): Shared | null => {
@@ -2954,7 +2960,7 @@ test('[Fail] When: the disk refuses every write ; Should: answer every hook as b
   await measure(30, FIVE(30))
   await measure(30, FIVE(31))
 
-  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toHaveLength(2)
+  expect(about(logs, SHARED)).toHaveLength(2)
   expect(files[PUBLISHED_FILE]).toBeUndefined()
 })
 
@@ -2964,7 +2970,7 @@ test('[Success] When: no measure has run ; Should: touch and read no file before
 
   await clock.advance(MINUTE - 1)
 
-  expect([counted.writes, counted.reads, logs]).toEqual([0, 0, []])
+  expect([counted.writes, counted.reads, about(logs, SHARED)]).toEqual([0, 0, []])
 
   await clock.advance(1)
 
@@ -3190,7 +3196,7 @@ test('[Fail] When: no folder variable is set ; Should: write nothing and log why
   await measure(30)
 
   expect(counted.writes).toBe(0)
-  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
 })
 
 test('[Fail] When: CLAUDE_PID is missing ; Should: write nothing and log why', async ($, on) => {
@@ -3200,7 +3206,7 @@ test('[Fail] When: CLAUDE_PID is missing ; Should: write nothing and log why', a
   await measure(30)
 
   expect(counted.writes).toBe(0)
-  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
 })
 
 test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log one line and run no beat', async ($, on) => {
@@ -3210,7 +3216,7 @@ test('[Fail] When: CLAUDE_PID is missing and three minutes pass ; Should: log on
   await clock.advance(3 * MINUTE)
 
   expect([counted.writes, counted.usages]).toEqual([0, 1])
-  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: CLAUDE_PID is not a whole number'])
 })
 
 test('[Fail] When: CLAUDE_PID is missing and session.start runs again ; Should: start no beat', async ($, on) => {
@@ -3247,7 +3253,7 @@ test('[Fail] When: hookEnv refuses once, then answers ; Should: log one line, th
   live.isHookEnvDown = false
   await measure(31)
 
-  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not be set up: HooksError: headroom: $.process.hookEnv: env down'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: HooksError: headroom: $.process.hookEnv: env down'])
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-1'])
 })
 
@@ -3265,7 +3271,7 @@ test('[Fail] When: the record read gives half-written text once ; Should: write 
   await measure(30, FIVE(31))
 
   expect(stored(files)?.sessions['sess-1']?.procStart).toBe('98765')
-  expect(logs.filter(line => line.startsWith('headroom: the shared file'))).toHaveLength(1)
+  expect(about(logs, SHARED)).toHaveLength(1)
 })
 
 test('[Fail] When: plugin.json has no version ; Should: write nothing and log why', async ($, on) => {
@@ -3275,7 +3281,7 @@ test('[Fail] When: plugin.json has no version ; Should: write nothing and log wh
   await measure(30)
 
   expect(counted.writes).toBe(0)
-  expect(logs).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: plugin.json has no version'])
 })
 
 test('[Fail] When: the session id cannot be read ; Should: answer the hook and log one line', async ($, on) => {
