@@ -4,6 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { parseShared, pathsOf } from './state'
 import type { SessionEntry, Shared } from './state'
+import type { Armed } from '../types'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 23, 12)
@@ -742,10 +743,10 @@ test('parallel calls share one ask', async ($, on) => {
   expect(ran.sort()).toEqual(['a', 'b'])
 })
 
-type TimerSetup = { seed?: { resetsAt: string; used: number }; raw?: unknown; isSubmitBroken?: boolean; drop?: string; windows?: SessionRateLimit[]; down?: { now: boolean } }
+type TimerSetup = { armed?: { seed: Armed } | { raw: unknown }; submit?: 'broken' | { drop: string }; windows?: SessionRateLimit[]; down?: { now: boolean } }
 
 const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
-  const { seed, isSubmitBroken = false, down = { now: false } } = setup
+  const { armed, submit, down = { now: false } } = setup
   const windows = setup.windows ?? [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }]
   const toasts: string[] = []
   const prompts: string[] = []
@@ -756,11 +757,7 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
     return { value: undefined }
   })
 
-  if (seed !== undefined && setup.raw !== undefined) {
-    throw new Error('timer: pass seed or raw, not both')
-  }
-
-  const stored = setup.raw ?? (seed === undefined ? undefined : { shape: 'armed-2', value: seed })
+  const stored = armed === undefined ? undefined : 'raw' in armed ? armed.raw : { shape: 'armed-2', value: armed.seed }
   let isWritten = false
   let kept: unknown
   let replay: unknown
@@ -795,12 +792,12 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
 
   const { clock, logs } = await simulate($, on, {
     'prompt.submit': (_, e) => {
-      if (isSubmitBroken) {
+      if (submit === 'broken') {
         throw new Error('host gone')
       }
 
-      if (setup.drop !== undefined) {
-        return { drop: setup.drop }
+      if (submit !== undefined) {
+        return { drop: submit.drop }
       }
 
       prompts.push(e.text)
@@ -873,7 +870,7 @@ const ARMED = resetIn(HOUR / 2)
 const HOT = [{ kind: 'five_hour', percentUsed: 80, resetsAt: ARMED }]
 
 test('[Success] When: a reload finds the timer armed ; Should: re-arm and wake once', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: HOT })
 
   await clock.advance(HOUR / 2 + 60_000)
 
@@ -933,7 +930,7 @@ test('[Success] When: resetsAt moves more than reset_jitter_minutes ; Should: re
 
 test('[Success] When: a reload sees the armed reset moved within the jitter ; Should: stay armed and wake once', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: ARMED, used: 80 },
+    armed: { seed: { resetsAt: ARMED, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR / 2 + 30_000) }],
   })
 
@@ -944,7 +941,7 @@ test('[Success] When: a reload sees the armed reset moved within the jitter ; Sh
 
 test('[Success] When: a reload comes after the armed time but before a later reset within the jitter ; Should: stay armed and wake once after the real reset', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(2 * 60_000) }],
   })
 
@@ -956,7 +953,7 @@ test('[Success] When: a reload comes after the armed time but before a later res
 
 test('[Success] When: a reload comes before the armed time and after an earlier reset within the jitter ; Should: stay armed and wake once', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-30_000) }],
   })
 
@@ -1166,7 +1163,7 @@ test('a reset already past never arms', async ($, on) => {
 })
 
 test('a failed wake is logged', async ($, on) => {
-  const { clock, logs, measure } = await timer($, on, { isSubmitBroken: true })
+  const { clock, logs, measure } = await timer($, on, { submit: 'broken' })
 
   await measure(80, resetIn(HOUR))
   await clock.advance(HOUR + 60_000)
@@ -1185,7 +1182,7 @@ test('[Success] When: the wake prompt enters ; Should: log no wake line', async 
 })
 
 test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug', async ($, on) => {
-  const { clock, logs, measure } = await timer($, on, { drop: 'host gone' })
+  const { clock, logs, measure } = await timer($, on, { submit: { drop: 'host gone' } })
 
   await measure(80, resetIn(HOUR))
   await clock.advance(HOUR + 60_000)
@@ -1194,7 +1191,7 @@ test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug'
 })
 
 test('[Success] When: a reload comes under a raised wake_at ; Should: drop the timer', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: HOT })
 
   await clock.advance(HOUR)
 
@@ -1204,7 +1201,7 @@ test('[Success] When: a reload comes under a raised wake_at ; Should: drop the t
 test('[Success] When: a reload comes after a reset but before its wake ; Should: wake once', async ($, on) => {
   const past = resetIn(-30_000)
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: past, used: 80 },
+    armed: { seed: { resetsAt: past, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
   })
 
@@ -1216,7 +1213,7 @@ test('[Success] When: a reload comes after a reset but before its wake ; Should:
 test('[Success] When: a reload comes once the wake of a past reset is due ; Should: drop the timer', async ($, on) => {
   const past = resetIn(-60_000)
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: past, used: 80 },
+    armed: { seed: { resetsAt: past, used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: past }],
   })
 
@@ -1226,7 +1223,7 @@ test('[Success] When: a reload comes once the wake of a past reset is due ; Shou
 })
 
 test('[Success] When: no five_hour reading comes at start and the stored reset is ahead ; Should: wake once after the reset', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR / 2 + 60_000 - 1)
   expect(prompts).toEqual([])
@@ -1235,7 +1232,7 @@ test('[Success] When: no five_hour reading comes at start and the stored reset i
 })
 
 test('[Success] When: no reading comes at start and wake_at is above the stored use ; Should: send no prompt', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1244,7 +1241,7 @@ test('[Success] When: no reading comes at start and wake_at is above the stored 
 
 test('[Success] When: the usage read fails at start ; Should: log it, keep the stored timer and wake once', async ($, on) => {
   const down = { now: true }
-  const { prompts, clock, logs } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, down })
+  const { prompts, clock, logs } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, down })
 
   down.now = false
   await clock.advance(HOUR / 2 + 60_000)
@@ -1254,7 +1251,7 @@ test('[Success] When: the usage read fails at start ; Should: log it, keep the s
 })
 
 test('[Success] When: no reading comes at start and the stored wake is already due ; Should: send no prompt', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: resetIn(-60_000), used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: resetIn(-60_000), used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1263,7 +1260,7 @@ test('[Success] When: no reading comes at start and the stored wake is already d
 
 test('[Success] When: the start reading already shows a new 5h window ; Should: wake once and prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-30_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-30_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }],
   })
 
@@ -1273,7 +1270,7 @@ test('[Success] When: the start reading already shows a new 5h window ; Should: 
 })
 
 test('[Success] When: the stored armed value has the old string form ; Should: read it as unarmed and send no prompt', async ($, on) => {
-  const { prompts, clock } = await timer($, on, { raw: ARMED, windows: HOT })
+  const { prompts, clock } = await timer($, on, { armed: { raw: ARMED }, windows: HOT })
 
   await clock.advance(HOUR)
 
@@ -1281,7 +1278,7 @@ test('[Success] When: the stored armed value has the old string form ; Should: r
 })
 
 test('[Success] When: wake_at is 0 and a timer is stored ; Should: drop it and send no prompt', { options: { wake_at: 0 } }, async ($, on) => {
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await clock.advance(HOUR)
 
@@ -1290,7 +1287,7 @@ test('[Success] When: wake_at is 0 and a timer is stored ; Should: drop it and s
 
 test('[Success] When: the stored wake is due but the same reset now reads later ; Should: wake once after the later reset', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(60_000) }],
   })
 
@@ -1302,7 +1299,7 @@ test('[Success] When: the stored wake is due but the same reset now reads later 
 
 test('[Success] When: the stored wake is due and only a seven_day reading matches its reset ; Should: send no prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'seven_day', percentUsed: 80, resetsAt: resetIn(60_000) }],
   })
 
@@ -1313,7 +1310,7 @@ test('[Success] When: the stored wake is due and only a seven_day reading matche
 
 test('[Success] When: the stored wake is due and the start reading shows a new 5h window ; Should: send no prompt', async ($, on) => {
   const { prompts, clock } = await timer($, on, {
-    seed: { resetsAt: resetIn(-120_000), used: 80 },
+    armed: { seed: { resetsAt: resetIn(-120_000), used: 80 } },
     windows: [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }],
   })
 
@@ -1323,7 +1320,7 @@ test('[Success] When: the stored wake is due and the start reading shows a new 5
 })
 
 test('[Success] When: a start drops the stored timer and a later reading shows the same reset past wake_at ; Should: arm and wake once', { options: { wake_at: 90 } }, async ($, on) => {
-  const { prompts, clock, measure } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock, measure } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await measure(95, ARMED)
   await clock.advance(HOUR / 2 + 60_000)
@@ -1332,7 +1329,7 @@ test('[Success] When: a start drops the stored timer and a later reading shows t
 })
 
 test('[Success] When: a start re-arms the stored timer and a later start follows ; Should: keep its use and wake once', async ($, on) => {
-  const { prompts, clock, restart } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
+  const { prompts, clock, restart } = await timer($, on, { armed: { seed: { resetsAt: ARMED, used: 80 } }, windows: [] })
 
   await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
   await restart()
