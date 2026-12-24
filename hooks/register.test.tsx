@@ -1,25 +1,162 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import type { AgentInfo, AgentReportInput, AgentReportResult, On, PluginOptions, RenderSurface, SessionRateLimit, ToolCallResult, TurnUsage } from 'claude-code'
+import type { AgentInfo, AgentReportInput, AgentReportResult, Args, Hook, On, PluginOptions, RenderSurface, SessionRateLimit, SessionUsage, ToolCallResult, TurnUsage } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { parseShared } from './state'
+import { parseShared, pathsOf } from './state'
 import type { SessionEntry, Shared } from './state'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 23, 12)
 const resetIn = (ms: number) => new Date(NOW + ms).toISOString()
 
-const usage = (on: On, percent: number | undefined, rateLimits: SessionRateLimit[]) =>
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent }, rateLimits },
-  }))
+type Files = Record<string, { text: string; version: number }>
 
-const start = async (on: On, $: Engine, stored?: Record<string, unknown>) => {
-  mock.store(on, stored)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+const putFile = (files: Files, path: string, text: string): void => {
+  files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
 }
+
+const MANIFEST = '{"version":"1.2.0"}'
+
+type Disk = 'fs.exists' | 'fs.stat' | 'fs.read' | 'fs.write' | 'fs.copy' | 'fs.rename'
+
+const diskOf = (files: Files, manifest = MANIFEST): { [E in Disk]: Hook<E> } => ({
+  'fs.exists': (_, e) => ({ value: files[e.path] !== undefined }),
+  'fs.stat': (_, e) =>
+    files[e.path] === undefined
+      ? { deny: 'ENOENT' }
+      : { value: { kind: 'file' as const, size: files[e.path]?.text.length ?? 0, mtimeMs: NOW, isLink: false, version: files[e.path]?.version } },
+  'fs.read': (_, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: manifest }
+    }
+
+    return files[e.path] === undefined ? { deny: 'ENOENT' } : { value: files[e.path]?.text ?? '' }
+  },
+  'fs.write': (_, e) => {
+    const current = files[e.path]?.version ?? 0
+
+    if (current !== e.ifVersion) {
+      return { value: { isSet: false, version: current } }
+    }
+
+    putFile(files, e.path, e.text)
+
+    return { value: { isSet: true, version: files[e.path]?.version ?? 0 } }
+  },
+  'fs.copy': (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+
+    return { value: undefined }
+  },
+  'fs.rename': (_, e) => {
+    putFile(files, e.to, files[e.from]?.text ?? '')
+    delete files[e.from]
+
+    return { value: undefined }
+  },
+})
+
+type Simulated =
+  | Disk
+  | 'session.start'
+  | 'session.end'
+  | 'session.state'
+  | 'session.measure'
+  | 'session.usage'
+  | 'session.id'
+  | 'session.cwd'
+  | 'session.surfaces'
+  | 'command.register'
+  | 'process.hookEnv'
+  | 'settings.read'
+  | 'store.get'
+  | 'store.set'
+  | 'ui.log'
+  | 'classic.PostToolUse'
+  | 'prompt.submit'
+  | 'tool.call'
+  | 'agent.list'
+  | 'agent.report'
+
+type Overrides = { [E in Simulated]?: Hook<E> }
+
+type World = { files?: Files; stored?: Record<string, unknown>; env?: Record<string, string>; start?: Args<'session.start'> }
+
+const HOME_DIR = '/home/person'
+
+const simulate = async ($: Engine, on: On, over: Overrides = {}, world: World = {}) => {
+  const clock = mock.clock(on, { now: NOW })
+  const logs: string[] = []
+  const files = world.files ?? {}
+  const env = world.env ?? { HOME: HOME_DIR }
+  const store: Record<string, unknown> = { ...world.stored }
+  const last: Pick<SessionUsage, 'context' | 'rateLimits'> = { context: { window: 1_000_000 }, rateLimits: [] }
+  const root = pathsOf({ configDir: env.CLAUDE_CONFIG_DIR, home: env.HOME, userProfile: env.USERPROFILE })?.root
+  const disk = diskOf(files)
+
+  if (root !== undefined) {
+    putFile(files, `${root}/sessions/4242.json`, JSON.stringify({ pid: 4242, sessionId: 'sess-1', procStart: '98765', startedAt: NOW - HOUR }))
+  }
+
+  mock.env(on, env)
+  on('fs.exists', over['fs.exists'] ?? disk['fs.exists'])
+  on('fs.stat', over['fs.stat'] ?? disk['fs.stat'])
+  on('fs.read', over['fs.read'] ?? disk['fs.read'])
+  on('fs.write', over['fs.write'] ?? disk['fs.write'])
+  on('fs.copy', over['fs.copy'] ?? disk['fs.copy'])
+  on('fs.rename', over['fs.rename'] ?? disk['fs.rename'])
+  on('session.start', over['session.start'] ?? ((_, e) => ({ cwd: e.cwd })))
+  on('session.end', over['session.end'] ?? ((_, e) => ({ sessionId: e.sessionId })))
+  on('session.state', over['session.state'] ?? ((_, e) => ({ status: e.status })))
+  on(
+    'session.measure',
+    over['session.measure'] ??
+      ((_, e) => {
+        last.context = e.context
+        last.rateLimits = e.rateLimits
+
+        return { changed: e.changed }
+      }),
+  )
+  on('session.usage', over['session.usage'] ?? (() => ({ value: { startedAt: NOW, context: last.context, rateLimits: last.rateLimits } })))
+  on('session.id', over['session.id'] ?? (() => ({ value: 'sess-1' })))
+  on('session.cwd', over['session.cwd'] ?? (() => ({ value: '/work' })))
+  on('session.surfaces', over['session.surfaces'] ?? (() => ({ value: ['terminal'] })))
+  on('command.register', over['command.register'] ?? (() => ({ value: { command: 'headroom' } })))
+  on('process.hookEnv', over['process.hookEnv'] ?? (() => ({ value: { CLAUDE_PID: '4242' } })))
+  on('settings.read', over['settings.read'] ?? (() => ({ value: { cleanupPeriodDays: undefined } })))
+  on('store.get', over['store.get'] ?? ((_, e) => ({ value: store[e.key] })))
+  on(
+    'store.set',
+    over['store.set'] ??
+      ((_, e) => {
+        store[e.key] = e.value
+
+        return { value: undefined }
+      }),
+  )
+  on(
+    'ui.log',
+    over['ui.log'] ??
+      ((_, e) => {
+        logs.push(e.text)
+
+        return { value: undefined }
+      }),
+  )
+  on('classic.PostToolUse', over['classic.PostToolUse'] ?? (() => ({})))
+  on('prompt.submit', over['prompt.submit'] ?? ((_, e) => ({ text: e.text })))
+  on('tool.call', over['tool.call'] ?? (() => ({ result: {} })))
+  on('agent.list', over['agent.list'] ?? (() => ({ value: [] })))
+  on('agent.report', over['agent.report'] ?? ((_, e) => ({ text: e.text })))
+  await $.session.start(world.start ?? { cwd: '/', surface: 'terminal', isInteractive: true })
+
+  return { clock, logs, files, store }
+}
+
+const usage =
+  (percent: number | undefined, rateLimits: SessionRateLimit[]): Hook<'session.usage'> =>
+  () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent }, rateLimits } })
 
 const run = ($: Engine) =>
   $.command.run({
@@ -30,12 +167,12 @@ const run = ($: Engine) =>
   })
 
 test('the command reports context, windows and pace', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 67, [
-    { kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(2.5 * HOUR) },
-    { kind: 'seven_day', percentUsed: 40, resetsAt: resetIn(84 * HOUR) },
-  ])
-  await start(on, $)
+  await simulate($, on, {
+    'session.usage': usage(67, [
+      { kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(2.5 * HOUR) },
+      { kind: 'seven_day', percentUsed: 40, resetsAt: resetIn(84 * HOUR) },
+    ]),
+  })
 
   const { text } = await run($)
 
@@ -51,9 +188,7 @@ test('the command reports context, windows and pace', async ($, on) => {
 })
 
 test('the command says why pace is missing', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(10, []) })
 
   const { text } = await run($)
 
@@ -78,34 +213,38 @@ const BAND = {
 const submit = ($: Engine, text: string) =>
   $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
 
-const harness = async ($: Engine, on: On, stored?: Record<string, unknown>) => {
+const harness = async ($: Engine, on: On, over: Overrides = {}, world: World = {}) => {
   const toasts: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
 
-  mock.clock(on, { now: NOW })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
     return { value: undefined }
   })
-  on('prompt.submit', (_, e) => {
-    contexts.push(e.context)
-
-    return { text: e.text }
-  })
-  on('classic.PostToolUse', () => ({}))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
 
     return <Text>engine</Text>
   })
-  await start(on, $, stored)
+  const { logs } = await simulate(
+    $,
+    on,
+    {
+      'prompt.submit': (_, e) => {
+        contexts.push(e.context)
+
+        return { text: e.text }
+      },
+      ...over,
+    },
+    world,
+  )
 
   const measure = (percent: number | undefined, rateLimits: SessionRateLimit[] = []) =>
     $.session.measure({ context: { window: 1_000_000, percent }, rateLimits, changed: ['context'] })
 
-  return { toasts, contexts, measure }
+  return { toasts, contexts, logs, measure }
 }
 
 const WARM_50 = 'headroom: context warm 50%: consider a fresh session at the next natural stop point'
@@ -140,8 +279,7 @@ test('the line reaches the model once', async ($, on) => {
 })
 
 test('a finished tool refreshes the level mid-turn', async ($, on) => {
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
 
   const after = await $.classic.PostToolUse({
     tool_name: 'Bash',
@@ -154,8 +292,7 @@ test('a finished tool refreshes the level mid-turn', async ($, on) => {
 })
 
 test('parallel tool results raise one notice', async ($, on) => {
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -166,7 +303,6 @@ test('parallel tool results raise one notice', async ($, on) => {
 
 const failFirstLoad = (on: On) => {
   const gets = { levels: 0, grant: 0 }
-  const logs: string[] = []
 
   on('state.get', (_, e, next) => {
     if (e.key === 'grant') {
@@ -185,23 +321,16 @@ const failFirstLoad = (on: On) => {
 
     return next(e)
   })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
 
-    return { value: undefined }
-  })
-
-  return { gets, logs }
+  return gets
 }
 
 const toolResult = ($: Engine, id: string) =>
   $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
 test('[Success] When: the first load of the stored levels fails and the second works ; Should: report levels again', async ($, on) => {
-  const { logs } = failFirstLoad(on)
-
-  usage(on, 50, [])
-  await harness($, on)
+  failFirstLoad(on)
+  const { logs } = await harness($, on, { 'session.usage': usage(50, []) })
 
   const first = await toolResult($, 't1')
   const second = await toolResult($, 't2')
@@ -212,10 +341,9 @@ test('[Success] When: the first load of the stored levels fails and the second w
 })
 
 test('[Success] When: two readings wait on one retried load ; Should: load once', async ($, on) => {
-  const { gets } = failFirstLoad(on)
+  const gets = failFirstLoad(on)
 
-  usage(on, 50, [])
-  await harness($, on)
+  await harness($, on, { 'session.usage': usage(50, []) })
   await toolResult($, 't1')
   const before = gets.grant
 
@@ -228,29 +356,25 @@ test('the forecast is stored only when a window moves', async ($, on) => {
   const stored: unknown[] = []
   const samples: unknown[] = []
   const used = { now: 40 }
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: {
-      startedAt: NOW,
-      context: { window: 1_000_000, percent: 10 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: used.now, resetsAt: resetIn(2.5 * HOUR) }],
-    },
-  }))
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'forecast') {
-      stored.push(e.value)
-    } else if (e.key === 'samples') {
-      samples.push(e.value)
-    }
-
-    return { value: undefined }
-  })
   on('ui.toast', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock } = await simulate($, on, {
+    'session.usage': () => ({
+      value: {
+        startedAt: NOW,
+        context: { window: 1_000_000, percent: 10 },
+        rateLimits: [{ kind: 'five_hour', percentUsed: used.now, resetsAt: resetIn(2.5 * HOUR) }],
+      },
+    }),
+    'store.set': (_, e) => {
+      if (e.key === 'forecast') {
+        stored.push(e.value)
+      } else if (e.key === 'samples') {
+        samples.push(e.value)
+      }
+
+      return { value: undefined }
+    },
+  })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -266,16 +390,12 @@ test('the forecast is stored only when a window moves', async ($, on) => {
 
 test('a burst tells the model when it lights, keeps quiet in its pause, and tells again when worse', async ($, on) => {
   const fill = { now: 30 }
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] },
-  }))
-  mock.store(on)
   on('ui.toast', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock } = await simulate($, on, {
+    'session.usage': () => ({
+      value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] },
+    }),
+  })
   const notes: (readonly string[] | undefined)[] = []
   const result = async (percent: number) => {
     fill.now = percent
@@ -369,22 +489,18 @@ test('a pace line carries its run-out time', async ($, on) => {
 test('a reading steps the forecast and stores it', async ($, on) => {
   const stored: unknown[] = []
   const samples: unknown[] = []
-  mock.clock(on, { now: NOW })
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'forecast') {
-      stored.push(e.value)
-    } else if (e.key === 'samples') {
-      samples.push(e.value)
-    }
-
-    return { value: undefined }
-  })
   on('ui.toast', () => ({ value: undefined }))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await simulate($, on, {
+    'store.set': (_, e) => {
+      if (e.key === 'forecast') {
+        stored.push(e.value)
+      } else if (e.key === 'samples') {
+        samples.push(e.value)
+      }
+
+      return { value: undefined }
+    },
+  })
 
   const limit = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }
   await $.session.measure({ context: { window: 1_000_000, percent: 10 }, rateLimits: [limit], changed: ['rateLimits'] })
@@ -447,7 +563,7 @@ test('the details button toggles the full view', async ($, on) => {
 })
 
 test('a stored toggle opens the full view', async ($, on) => {
-  const { measure } = await harness($, on, { details: true })
+  const { measure } = await harness($, on, {}, { stored: { details: true } })
 
   await measure(10)
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -478,43 +594,44 @@ const gate = async (
   const labels: string[] = []
   const ran: string[] = []
 
-  mock.clock(on, { now: NOW })
   on('ui.toast', () => ({ value: undefined }))
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('tool.call', async (_, e) => {
-    if (e.tool !== 'AskUserQuestion') {
-      ran.push(e.tool_use_id ?? e.tool)
+  const { logs } = await simulate(
+    $,
+    on,
+    {
+      'tool.call': async (_, e) => {
+        if (e.tool !== 'AskUserQuestion') {
+          ran.push(e.tool_use_id ?? e.tool)
 
-      return { result: {} }
-    }
+          return { result: {} }
+        }
 
-    const question = e.questions[0]?.question ?? ''
-    asked.push(question)
-    labels.push(...(e.questions[0]?.options.map(option => option.label) ?? []))
-    const answer = await (answers.shift() ?? 'Continue')
+        const question = e.questions[0]?.question ?? ''
+        asked.push(question)
+        labels.push(...(e.questions[0]?.options.map(option => option.label) ?? []))
+        const answer = await (answers.shift() ?? 'Continue')
 
-    return answer === 'dismiss'
-      ? { deny: 'dismissed' }
-      : { result: { questions: e.questions, answers: { [question]: answer } } }
-  })
-  on('session.surfaces', () => {
-    if (surfaces === 'broken') {
-      throw new Error('api changed')
-    }
+        return answer === 'dismiss'
+          ? { deny: 'dismissed' }
+          : { result: { questions: e.questions, answers: { [question]: answer } } }
+      },
+      'session.surfaces': () => {
+        if (surfaces === 'broken') {
+          throw new Error('api changed')
+        }
 
-    return { value: surfaces }
-  })
-  mock.store(on)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: surfaces === 'broken' ? 'terminal' : surfaces[0] ?? null, isInteractive: false })
+        return { value: surfaces }
+      },
+    },
+    { start: { cwd: '/', surface: surfaces === 'broken' ? 'terminal' : surfaces[0] ?? null, isInteractive: false } },
+  )
 
   const measure = (percent: number, rateLimits: SessionRateLimit[] = []) =>
     $.session.measure({ context: { window: 1_000_000, percent }, rateLimits, changed: ['context'] })
   const call = (id: string, agentId?: string) =>
     $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: id, agentId })
 
-  return { asked, labels, ran, measure, call }
+  return { asked, labels, ran, logs, measure, call }
 }
 
 test('ask confirms once per level', async ($, on) => {
@@ -629,31 +746,12 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
   const windows = setup.windows ?? [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(5 * HOUR) }]
   const toasts: string[] = []
   const prompts: string[] = []
-  const clock = mock.clock(on, { now: NOW })
 
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
     return { value: undefined }
   })
-  on('prompt.submit', (_, e) => {
-    if (isSubmitBroken) {
-      throw new Error('host gone')
-    }
-
-    prompts.push(e.text)
-
-    return { text: e.text }
-  })
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('session.usage', () =>
-    down.now
-      ? { deny: 'usage down' }
-      : { value: { startedAt: NOW, context: { window: 1_000_000, percent: 20 }, rateLimits: windows } },
-  )
-  mock.store(on)
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   if (seed !== undefined && setup.raw !== undefined) {
     throw new Error('timer: pass seed or raw, not both')
@@ -692,7 +790,21 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
     return next(e)
   })
 
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { clock, logs } = await simulate($, on, {
+    'prompt.submit': (_, e) => {
+      if (isSubmitBroken) {
+        throw new Error('host gone')
+      }
+
+      prompts.push(e.text)
+
+      return { text: e.text }
+    },
+    'session.usage': () =>
+      down.now
+        ? { deny: 'usage down' }
+        : { value: { startedAt: NOW, context: { window: 1_000_000, percent: 20 }, rateLimits: windows } },
+  })
 
   const restart = () => {
     replay = kept
@@ -707,7 +819,7 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
       changed: ['rateLimits'],
     })
 
-  return { toasts, prompts, clock, measure, restart }
+  return { toasts, prompts, clock, logs, measure, restart }
 }
 
 test('[Success] When: the 5h window passes wake_at ; Should: arm the timer and wake at the reset', async ($, on) => {
@@ -849,14 +961,7 @@ test('[Success] When: a reload comes before the armed time and after an earlier 
 
 test('[Success] When: the usage read fails inside the wake ; Should: let the next reading arm the timer again', async ($, on) => {
   const down = { now: false }
-  const logs: string[] = []
-
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { prompts, clock, measure } = await timer($, on, { down })
+  const { prompts, clock, logs, measure } = await timer($, on, { down })
 
   await measure(80, resetIn(HOUR))
   down.now = true
@@ -979,13 +1084,7 @@ test('a malformed value under the same shape lets the call run', async ($, on) =
       ? { value: { value: { shape: 'levels-2', value: { context: 'bad', pace: null } }, version: 0 } }
       : next(e),
   )
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { ran, call } = await gate($, on)
+  const { ran, logs, call } = await gate($, on)
 
   await call('a')
 
@@ -1033,9 +1132,7 @@ test('levels stored under the old names are dropped', async ($, on) => {
 })
 
 test('the command marks a window that reset since the last reading', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 20, [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-60_000) }])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(20, [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(-60_000) }]) })
 
   const { text } = await run($)
 
@@ -1044,9 +1141,7 @@ test('the command marks a window that reset since the last reading', async ($, o
 })
 
 test('the command labels a young window by its length', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 20, [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(4.8 * HOUR) }])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(20, [{ kind: 'five_hour', percentUsed: 3, resetsAt: resetIn(4.8 * HOUR) }]) })
 
   const { text } = await run($)
 
@@ -1064,13 +1159,7 @@ test('a reset already past never arms', async ($, on) => {
 })
 
 test('a failed wake is logged', async ($, on) => {
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { clock, measure } = await timer($, on, { isSubmitBroken: true })
+  const { clock, logs, measure } = await timer($, on, { isSubmitBroken: true })
 
   await measure(80, resetIn(HOUR))
   await clock.advance(HOUR + 60_000)
@@ -1129,14 +1218,7 @@ test('[Success] When: no reading comes at start and wake_at is above the stored 
 
 test('[Success] When: the usage read fails at start ; Should: log it, keep the stored timer and wake once', async ($, on) => {
   const down = { now: true }
-  const logs: string[] = []
-
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  const { prompts, clock } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, down })
+  const { prompts, clock, logs } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, down })
 
   down.now = false
   await clock.advance(HOUR / 2 + 60_000)
@@ -1224,7 +1306,6 @@ test('[Success] When: a start drops the stored timer and a later reading shows t
 })
 
 test('[Success] When: a start re-arms the stored timer and a later start follows ; Should: keep its use and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, restart } = await timer($, on, { seed: { resetsAt: ARMED, used: 80 }, windows: [] })
 
   await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
@@ -1235,7 +1316,6 @@ test('[Success] When: a start re-arms the stored timer and a later start follows
 })
 
 test('[Success] When: a reading arms the timer and a start follows with no reading ; Should: keep the use it armed with and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure, restart } = await timer($, on, { windows: [] })
 
   await measure(80, resetIn(HOUR))
@@ -1247,7 +1327,6 @@ test('[Success] When: a reading arms the timer and a start follows with no readi
 })
 
 test('[Success] When: the wake re-arms for the same reset and a start follows with no reading ; Should: keep the use it re-armed with and wake once', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const windows: SessionRateLimit[] = [{ kind: 'five_hour', percentUsed: 80, resetsAt: resetIn(HOUR) }]
   const { prompts, clock, measure, restart } = await timer($, on, { windows })
 
@@ -1263,7 +1342,6 @@ test('[Success] When: the wake re-arms for the same reset and a start follows wi
 })
 
 test('a clear cancels the timer', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure } = await timer($, on)
 
   await measure(80, resetIn(HOUR))
@@ -1274,7 +1352,6 @@ test('a clear cancels the timer', async ($, on) => {
 })
 
 test('another end keeps the timer', async ($, on) => {
-  on('session.end', () => ({ sessionId: 's1' }))
   const { prompts, clock, measure } = await timer($, on)
 
   await measure(80, resetIn(HOUR))
@@ -1286,12 +1363,7 @@ test('another end keeps the timer', async ($, on) => {
 
 test('a stored forecast loads at session start', async ($, on) => {
   const limit = { kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [limit])
-  mock.store(on, { forecast: { five_hour: { at: NOW - 60_000, used: 81, resetsAt: limit.resetsAt, rate: 1 / HOUR } } })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await simulate($, on, { 'session.usage': usage(10, [limit]) }, { stored: { forecast: { five_hour: { at: NOW - 60_000, used: 81, resetsAt: limit.resetsAt, rate: 1 / HOUR } } } })
 
   const { text } = await run($)
 
@@ -1299,18 +1371,7 @@ test('a stored forecast loads at session start', async ($, on) => {
 })
 
 test('a broken stored forecast is ignored and logged', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }])
-  mock.store(on, { forecast: 'x' })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, [{ kind: 'five_hour', percentUsed: 81, resetsAt: resetIn(2.5 * HOUR) }]) }, { stored: { forecast: 'x' } })
 
   const { text } = await run($)
 
@@ -1319,42 +1380,23 @@ test('a broken stored forecast is ignored and logged', async ($, on) => {
 })
 
 test('[Success] When: the stored burst samples are not samples ; Should: log them as unreadable and start empty', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  mock.store(on, { samples: 'x' })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, []) }, { stored: { samples: 'x' } })
 
   expect(logs).toContain('headroom: its stored burst samples are unreadable: "x"')
 })
 
 test('[Success] When: a stored value cannot be read at start ; Should: log it and start from the default', async ($, on) => {
-  const logs: string[] = []
   const failing = { key: '' }
+  const { logs } = await simulate($, on, {
+    'session.usage': usage(10, []),
+    'store.get': (_, e) => {
+      if (e.key === failing.key) {
+        return { deny: 'disk down' }
+      }
 
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
+      return { value: undefined }
+    },
   })
-  on('store.get', (_, e) => {
-    if (e.key === failing.key) {
-      return { deny: 'disk down' }
-    }
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   for (const row of [
     {
@@ -1382,19 +1424,11 @@ test('[Success] When: a stored value cannot be read at start ; Should: log it an
 })
 
 test('[Success] When: the stored forecast is not a map of forecasts ; Should: log it as unreadable', async ($, on) => {
-  const logs: string[] = []
   const stored: { value: unknown } = { value: undefined }
-
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
+  const { logs } = await simulate($, on, {
+    'session.usage': usage(10, []),
+    'store.get': (_, e) => ({ value: e.key === 'forecast' ? stored.value : undefined }),
   })
-  on('store.get', (_, e) => ({ value: e.key === 'forecast' ? stored.value : undefined }))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   for (const row of [
     {
@@ -1427,18 +1461,7 @@ test('[Success] When: the stored forecast is not a map of forecasts ; Should: lo
 })
 
 test('an empty stored forecast is not reported as unreadable', async ($, on) => {
-  const logs: string[] = []
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [])
-  mock.store(on, { forecast: {} })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { logs } = await simulate($, on, { 'session.usage': usage(10, []) }, { stored: { forecast: {} } })
 
   expect(logs.filter(line => line.includes('unreadable'))).toEqual([])
 })
@@ -1447,25 +1470,20 @@ const MIN = 60_000
 const R5 = resetIn(2.5 * HOUR)
 
 const startWith = async ($: Engine, on: On, live: { context: number; used: number }, stored?: Record<string, unknown>) => {
-  const clock = mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: {
-      startedAt: NOW,
-      context: { window: 1_000_000, percent: live.context },
-      rateLimits: [{ kind: 'five_hour', percentUsed: live.used, resetsAt: R5 }],
+  const { clock, logs, store } = await simulate(
+    $,
+    on,
+    {
+      'session.usage': () => ({
+        value: {
+          startedAt: NOW,
+          context: { window: 1_000_000, percent: live.context },
+          rateLimits: [{ kind: 'five_hour', percentUsed: live.used, resetsAt: R5 }],
+        },
+      }),
     },
-  }))
-  const store: Record<string, unknown> = { ...stored }
-  on('store.get', (_, e) => ({ value: store[e.key] }))
-  on('store.set', (_, e) => {
-    store[e.key] = e.value
-
-    return { value: undefined }
-  })
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    { stored },
+  )
   const tool = async (context: number, used: number, after = 0) => {
     live.context = context
     live.used = used
@@ -1474,7 +1492,7 @@ const startWith = async ($: Engine, on: On, live: { context: number; used: numbe
     return $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: `t${context}-${used}` })
   }
 
-  return { store, tool }
+  return { store, logs, tool }
 }
 
 const SPIKE_SAMPLES = { five_hour: { resetsAt: R5, samples: [{ at: NOW - 10 * MIN, used: 20 }] } }
@@ -1523,8 +1541,7 @@ test('a new session tells its own context burst', async ($, on) => {
 test('[Success] When: one reading at 10% and then three parallel tool results at 30% ; Should: tell one context burst line with the right tool-call count', async ($, on) => {
   const fill = { now: 10 }
 
-  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] } }))
-  await harness($, on)
+  await harness($, on, { 'session.usage': () => ({ value: { startedAt: NOW, context: { window: 1_000_000, percent: fill.now }, rateLimits: [] } }) })
   await toolResult($, 't1')
   fill.now = 30
 
@@ -1535,7 +1552,6 @@ test('[Success] When: one reading at 10% and then three parallel tool results at
 
 test('[Success] When: one reading throws while two more wait ; Should: run the next readings and pass the error to the caller', async ($, on) => {
   const gets = { held: 0 }
-  const logs: string[] = []
 
   on('state.get', (_, e, next) => {
     if (e.key !== 'held') {
@@ -1546,13 +1562,7 @@ test('[Success] When: one reading throws while two more wait ; Should: run the n
 
     return gets.held === 1 ? { deny: 'disk busy' } : next(e)
   })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  usage(on, 50, [])
-  await harness($, on)
+  const { logs } = await harness($, on, { 'session.usage': usage(50, []) })
 
   const ran = await Promise.all([toolResult($, 't1'), toolResult($, 't2'), toolResult($, 't3')])
 
@@ -1561,9 +1571,7 @@ test('[Success] When: one reading throws while two more wait ; Should: run the n
 })
 
 test('[Success] When: a stored margin holds the 7d level at a restart ; Should: keep it warm', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
-  await start(on, $, { burst: { latches: {}, held: { seven_day: 'warm' } } })
+  await simulate($, on, { 'session.usage': usage(10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }]) }, { stored: { burst: { latches: {}, held: { seven_day: 'warm' } } } })
 
   const { text } = await run($)
 
@@ -1571,9 +1579,7 @@ test('[Success] When: a stored margin holds the 7d level at a restart ; Should: 
 })
 
 test('[Success] When: no margin is stored at a restart ; Should: drop the 7d level to ok', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }])
-  await start(on, $, { burst: { latches: {}, held: {} } })
+  await simulate($, on, { 'session.usage': usage(10, [{ kind: 'seven_day', percentUsed: 70, resetsAt: resetIn(68 * HOUR) }]) }, { stored: { burst: { latches: {}, held: {} } } })
 
   const { text } = await run($)
 
@@ -1583,26 +1589,21 @@ test('[Success] When: no margin is stored at a restart ; Should: drop the 7d lev
 test('a failed store write is tried again on the next reading', async ($, on) => {
   const writes: unknown[] = []
   const fill = { fails: true }
-  mock.clock(on, { now: NOW })
-  usage(on, 10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: R5 }])
-  on('store.get', () => ({ value: undefined }))
-  on('store.set', (_, e) => {
-    if (e.key === 'burst') {
-      writes.push(e.value)
+  await simulate($, on, {
+    'session.usage': usage(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: R5 }]),
+    'store.set': (_, e) => {
+      if (e.key === 'burst') {
+        writes.push(e.value)
 
-      if (fill.fails) {
-        fill.fails = false
-        throw new Error('disk busy')
+        if (fill.fails) {
+          fill.fails = false
+          throw new Error('disk busy')
+        }
       }
-    }
 
-    return { value: undefined }
+      return { value: undefined }
+    },
   })
-  on('ui.log', () => ({ value: undefined }))
-  on('classic.PostToolUse', () => ({}))
-  on('command.register', () => ({ value: { command: 'headroom' } }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const result = (id: string) =>
     $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: id })
 
@@ -1614,13 +1615,7 @@ test('a failed store write is tried again on the next reading', async ($, on) =>
 })
 
 test('a broken stored burst state is ignored and logged', async ($, on) => {
-  const logs: string[] = []
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  await startWith($, on, { context: 30, used: 1 }, { burst: { latches: 'x' } })
+  const { logs } = await startWith($, on, { context: 30, used: 1 }, { burst: { latches: 'x' } })
 
   expect(logs).toContain('headroom: its stored burst state is unreadable: {"latches":"x"}')
 })
@@ -2015,38 +2010,31 @@ describe('the resume note', () => {
 
   for (const row of rows) {
     test(row.name, { options: row.options }, async ($, on) => {
-      const clock = mock.clock(on, { now: NOW })
       const listed: { now: AgentInfo[] | 'broken' } = { now: [] }
       const ran: string[] = []
-      const logs: string[] = []
       const consumes = { next: false }
       const got: AgentReportResult[] = []
       const edits: string[] = []
       const counted = { lists: 0 }
-
-      on('agent.list', () => {
-        counted.lists += 1
-
-        if (listed.now === 'broken') {
-          throw new Error('list down')
-        }
-
-        return { value: listed.now }
-      })
       const answers: { next: ToolCallResult } = { next: { result: {} } }
 
-      on('tool.call', (_, e) => {
-        ran.push(e.tool_use_id ?? e.tool)
+      const { clock, logs } = await simulate($, on, {
+        'agent.list': () => {
+          counted.lists += 1
 
-        return answers.next
-      })
-      on('agent.report', (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }))
-      on('ui.log', (_, e) => {
-        logs.push(e.text)
+          if (listed.now === 'broken') {
+            throw new Error('list down')
+          }
 
-        return { value: undefined }
+          return { value: listed.now }
+        },
+        'tool.call': (_, e) => {
+          ran.push(e.tool_use_id ?? e.tool)
+
+          return answers.next
+        },
+        'agent.report': (_, e) => (consumes.next ? { consumed: 'kept' } : { text: e.text }),
       })
-      await start(on, $)
 
       for (const [i, step] of row.steps.entries()) {
         if ('list' in step) {
@@ -2409,9 +2397,7 @@ describe('the resume segment over time', () => {
 
   for (const row of rows) {
     test(row.name, { options: row.options }, async ($, on) => {
-      const clock = mock.clock(on, { now: NOW })
       const listed: { now: AgentInfo[] } = { now: [] }
-      const logs: string[] = []
       const seen: (string | null)[] = []
       const drawn = { count: 0 }
       const refused: { event: string; key: string }[] = []
@@ -2429,12 +2415,8 @@ describe('the resume segment over time', () => {
         }
       }
 
-      on('agent.list', () => ({ value: listed.now }))
       const answers: { next: ToolCallResult } = { next: { result: {} } }
 
-      on('tool.call', () => answers.next)
-      on('agent.report', (_, e) => ({ text: e.text }))
-      on('session.end', () => ({ sessionId: 's1' }))
       on('state.set', async (_, e, next) => {
         if (refused.some(one => one.event === 'state.set' && one.key === e.key)) {
           return { deny: `${e.key} down` }
@@ -2478,18 +2460,16 @@ describe('the resume segment over time', () => {
 
         return result
       })
-      on('ui.log', (_, e) => {
-        logs.push(e.text)
-
-        return { value: undefined }
-      })
       on('ui.render', ($, e) => {
         drawn.count += 1
         const { Text } = $.ui.resolve(e)
 
         return <Text>engine</Text>
       })
-      await start(on, $)
+      const { clock, logs } = await simulate($, on, {
+        'agent.list': () => ({ value: listed.now }),
+        'tool.call': () => answers.next,
+      })
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
       for (const [i, step] of row.steps.entries()) {
         if ('failAt' in step) {
@@ -2536,11 +2516,11 @@ describe('the resume segment over time', () => {
 test('[Success] When: the command reports an odd window ; Should: print its current line', async ($, on) => {
   const shown: { limit: SessionRateLimit | undefined } = { limit: undefined }
 
-  mock.clock(on, { now: NOW })
-  on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 1_000_000, percent: 10 }, rateLimits: shown.limit ? [shown.limit] : [] },
-  }))
-  await start(on, $)
+  await simulate($, on, {
+    'session.usage': () => ({
+      value: { startedAt: NOW, context: { window: 1_000_000, percent: 10 }, rateLimits: shown.limit ? [shown.limit] : [] },
+    }),
+  })
 
   for (const row of [
     {
@@ -2562,9 +2542,7 @@ test('[Success] When: the command reports an odd window ; Should: print its curr
 })
 
 test('[Success] When: the command reports no context figure and no windows ; Should: print only the two bare lines', async ($, on) => {
-  mock.clock(on, { now: NOW })
-  usage(on, undefined, [])
-  await start(on, $)
+  await simulate($, on, { 'session.usage': usage(undefined, []) })
 
   const { text } = await run($)
 
@@ -2599,17 +2577,11 @@ test('[Success] When: a pace hit asks before a tool call ; Should: give the reas
   expect(asked[0]).toContain('headroom: 5h pace hot +62%, out in 35m:')
 })
 
-type Files = Record<string, { text: string; version: number }>
-
 const CFG = '/cfg'
 const STATE_FILE = `${CFG}/headroom/state.json`
 const PUBLISHED_FILE = `${CFG}/headroom/headroom.json`
 const MINUTE = 60_000
 const RECORD = `${CFG}/sessions/4242.json`
-
-const putFile = (files: Files, path: string, text: string): void => {
-  files[path] = { text, version: (files[path]?.version ?? 0) + 1 }
-}
 
 const stored = (files: Files): Shared | null => {
   const parsed = parseShared(files[STATE_FILE]?.text ?? '')
@@ -2654,85 +2626,48 @@ const aliveAtOf = (text: string | undefined): string | undefined => {
 }
 
 const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
-  const clock = mock.clock(on, { now: NOW })
-  const logs: string[] = []
   const counted = { writes: 0, changes: 0, reads: 0, settings: 0 }
   const who = { id: 'sess-1' }
   const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], isUsageDown: false, isIdDown: false }
+  const disk = diskOf(files, extra.manifest)
+  const { hookEnv } = extra
+  const { clock, logs } = await simulate(
+    $,
+    on,
+    {
+      ...(hookEnv === undefined ? {} : { 'process.hookEnv': () => ({ value: hookEnv }) }),
+      'session.id': () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }),
+      'settings.read': () => {
+        counted.settings += 1
 
-  mock.env(on, extra.env ?? { CLAUDE_CONFIG_DIR: CFG })
-  on('process.hookEnv', () => ({ value: extra.hookEnv ?? { CLAUDE_PID: '4242' } }))
-  on('session.id', () => (live.isIdDown ? { deny: 'id down' } : { value: who.id }))
-  on('session.cwd', () => ({ value: '/work' }))
-  on('settings.read', () => {
-    counted.settings += 1
+        return { value: { cleanupPeriodDays: extra.days } }
+      },
+      'fs.read': ($, e, next) => {
+        if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
+          counted.reads += 1
+        }
 
-    return { value: { cleanupPeriodDays: extra.days } }
-  })
-  on('fs.exists', (_, e) => ({ value: files[e.path] !== undefined }))
-  on('fs.stat', (_, e) =>
-    files[e.path] === undefined
-      ? { deny: 'ENOENT' }
-      : { value: { kind: 'file' as const, size: files[e.path]?.text.length ?? 0, mtimeMs: NOW, isLink: false, version: files[e.path]?.version } },
+        return disk['fs.read']($, e, next)
+      },
+      'fs.write': ($, e, next) => {
+        if (e.path === STATE_FILE) {
+          counted.writes += 1
+          counted.changes += aliveAtOf(files[e.path]?.text) === aliveAtOf(e.text) && files[e.path] !== undefined ? 1 : 0
+        }
+
+        if (extra.refuseWrites === true && e.path === STATE_FILE) {
+          return { deny: 'disk full' }
+        }
+
+        return disk['fs.write']($, e, next)
+      },
+      'session.usage': () =>
+        live.isUsageDown
+          ? { deny: 'usage down' }
+          : { value: { startedAt: NOW, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
+    },
+    { files, stored: extra.stored, env: extra.env ?? { CLAUDE_CONFIG_DIR: CFG } },
   )
-  on('fs.read', (_, e) => {
-    if (e.path.endsWith('/.claude-plugin/plugin.json') || e.path === RECORD) {
-      counted.reads += 1
-    }
-
-    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
-      return { value: extra.manifest ?? '{"version":"1.2.0"}' }
-    }
-
-    return files[e.path] === undefined ? { deny: 'ENOENT' } : { value: files[e.path]?.text ?? '' }
-  })
-  on('fs.write', (_, e) => {
-    if (e.path === STATE_FILE) {
-      counted.writes += 1
-      counted.changes += aliveAtOf(files[e.path]?.text) === aliveAtOf(e.text) && files[e.path] !== undefined ? 1 : 0
-    }
-
-    if (extra.refuseWrites === true && e.path === STATE_FILE) {
-      return { deny: 'disk full' }
-    }
-
-    const current = files[e.path]?.version ?? 0
-
-    if (current !== e.ifVersion) {
-      return { value: { isSet: false, version: current } }
-    }
-
-    putFile(files, e.path, e.text)
-
-    return { value: { isSet: true, version: files[e.path]?.version ?? 0 } }
-  })
-  on('fs.copy', (_, e) => {
-    putFile(files, e.to, files[e.from]?.text ?? '')
-
-    return { value: undefined }
-  })
-  on('fs.rename', (_, e) => {
-    putFile(files, e.to, files[e.from]?.text ?? '')
-    delete files[e.from]
-
-    return { value: undefined }
-  })
-  on('ui.log', (_, e) => {
-    logs.push(e.text)
-
-    return { value: undefined }
-  })
-  on('session.measure', (_, e) => ({ changed: e.changed }))
-  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
-  on('session.state', (_, e) => ({ status: e.status }))
-  on('session.usage', () =>
-    live.isUsageDown
-      ? { deny: 'usage down' }
-      : { value: { startedAt: NOW, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
-  )
-  on('classic.PostToolUse', () => ({}))
-  await start(on, $, extra.stored)
-  record(files, 4242, 'sess-1')
 
   return {
     logs,
