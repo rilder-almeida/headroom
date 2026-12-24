@@ -285,14 +285,14 @@ test('applyChange changes only what one session owns', () => {
       file({ writer: '1.2.0', sessions: { other: alive(-SEC) } }),
     ],
     [
-      '[Success] When: a reading is older than the file window ; Should: leave the window as it was',
+      '[Success] When: a reading with the same reset has a smaller used than a file window stamped after it ; Should: leave the window as it was',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
       change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR) } } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
     ],
     [
-      '[Success] When: a reading is newer than the file window ; Should: replace the window',
+      '[Success] When: a reading with the same reset has a larger used than the file window ; Should: replace the window',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
       change({ windows: { five_hour: { used: 52, resetsAt: at(2 * HOUR) } } }),
       none,
@@ -306,7 +306,7 @@ test('applyChange changes only what one session owns', () => {
       file({ writer: '1.2.0', sessions: { me: mine } }),
     ],
     [
-      '[Success] When: a reading comes at the same moment as the file window ; Should: leave the window as it was',
+      '[Success] When: a reading with the same reset has a smaller used than a file window stamped at the same moment ; Should: leave the window as it was',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, 0) } } }),
       change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR) } } }),
       none,
