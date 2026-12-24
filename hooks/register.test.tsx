@@ -2900,7 +2900,7 @@ test('[Success] When: the session ends for another reason ; Should: remove its e
   expect(counted.writes).toBe(after)
 })
 
-test('[Success] When: the session is cleared ; Should: remove the old entry, write the new id at its first write and keep the heartbeat', async ($, on) => {
+test('[Success] When: the session is cleared ; Should: remove the old entry, keep the heartbeat and write the new id at its next write', async ($, on) => {
   const files: Files = {}
   const { measure, end, clock, who } = await sharing($, on, files)
 
@@ -2910,7 +2910,6 @@ test('[Success] When: the session is cleared ; Should: remove the old entry, wri
 
   who.id = 'sess-2'
   record(files, 4242, 'sess-2')
-  await measure(30)
   await clock.advance(MINUTE)
 
   expect(Object.keys(stored(files)?.sessions ?? {})).toEqual(['sess-2'])
@@ -3139,4 +3138,28 @@ test('[Success] When: the session ends twice ; Should: remove its entry once', a
   await end('other')
 
   expect(counted.writes).toBe(after)
+})
+
+test('[Success] When: a window reset time moves with the same points ; Should: write the new reset time', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, clock } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await clock.advance(1000)
+  await measure(30, [{ kind: 'five_hour', percentUsed: 30, resetsAt: resetIn(5 * HOUR) }])
+
+  expect(counted.writes).toBe(2)
+  expect(stored(files)?.account.windows.five_hour?.resetsAt).toBe(resetIn(5 * HOUR))
+})
+
+test('[Fail] When: the usage read fails after a state change ; Should: answer the hook and log one line', async ($, on) => {
+  const files: Files = {}
+  const { logs, live, counted } = await sharing($, on, files)
+
+  live.isUsageDown = true
+  const result = await $.session.state({ status: 'busy' })
+
+  expect(result).toEqual({ status: 'busy' })
+  expect(counted.writes).toBe(0)
+  expect(logs.filter(line => line.startsWith('headroom: the shared file could not be updated'))).toHaveLength(1)
 })

@@ -438,9 +438,8 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
   }
 }
 
-const shotOf = (id: string, usage: Pick<SessionUsage, 'rateLimits'>, active: Active, lit: Latches): string =>
+const shotOf = (usage: Pick<SessionUsage, 'rateLimits'>, active: Active, lit: Latches): string =>
   JSON.stringify({
-    id,
     state: working,
     level: active.context?.level.name ?? 'ok',
     windows: usage.rateLimits.filter(limit => KNOWN.includes(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]),
@@ -462,7 +461,7 @@ const shareNow = async (
 
   const id = await $.session.id()
   const now = await $.clock.now()
-  const shot = shotOf(id, usage, view.active, view.lit)
+  const shot = shotOf(usage, view.active, view.lit)
 
   if (!isBeat && shot === lastShot) {
     return
