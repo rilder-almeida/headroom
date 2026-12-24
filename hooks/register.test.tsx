@@ -617,7 +617,7 @@ const gate = async (
       },
       'session.surfaces': () => {
         if (surfaces === 'broken') {
-          throw new Error('api changed')
+          return { deny: 'api changed' }
         }
 
         return { value: surfaces }
@@ -739,7 +739,7 @@ test('parallel calls share one ask', async ($, on) => {
   expect(ran.sort()).toEqual(['a', 'b'])
 })
 
-type TimerSetup = { seed?: { resetsAt: string; used: number }; raw?: unknown; isSubmitBroken?: boolean; windows?: SessionRateLimit[]; down?: { now: boolean } }
+type TimerSetup = { seed?: { resetsAt: string; used: number }; raw?: unknown; isSubmitBroken?: boolean; drop?: string; windows?: SessionRateLimit[]; down?: { now: boolean } }
 
 const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
   const { seed, isSubmitBroken = false, down = { now: false } } = setup
@@ -794,6 +794,10 @@ const timer = async ($: Engine, on: On, setup: TimerSetup = {}) => {
     'prompt.submit': (_, e) => {
       if (isSubmitBroken) {
         throw new Error('host gone')
+      }
+
+      if (setup.drop !== undefined) {
+        return { drop: setup.drop }
       }
 
       prompts.push(e.text)
@@ -1165,6 +1169,15 @@ test('a failed wake is logged', async ($, on) => {
   await clock.advance(HOUR + 60_000)
 
   expect(logs.some(text => text.includes('wake failed'))).toBe(true)
+})
+
+test('[Fail] When: the wake prompt is dropped ; Should: log the reason at debug', async ($, on) => {
+  const { clock, logs, measure } = await timer($, on, { drop: 'host gone' })
+
+  await measure(80, resetIn(HOUR))
+  await clock.advance(HOUR + 60_000)
+
+  expect(logs.filter(text => text.startsWith('headroom: wake'))).toEqual(['headroom: wake dropped: host gone'])
 })
 
 test('[Success] When: a reload comes under a raised wake_at ; Should: drop the timer', { options: { wake_at: 90 } }, async ($, on) => {
@@ -1589,7 +1602,7 @@ test('[Success] When: no margin is stored at a restart ; Should: drop the 7d lev
 test('a failed store write is tried again on the next reading', async ($, on) => {
   const writes: unknown[] = []
   const fill = { fails: true }
-  await simulate($, on, {
+  const { logs } = await simulate($, on, {
     'session.usage': usage(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: R5 }]),
     'store.set': (_, e) => {
       if (e.key === 'burst') {
@@ -1597,7 +1610,8 @@ test('a failed store write is tried again on the next reading', async ($, on) =>
 
         if (fill.fails) {
           fill.fails = false
-          throw new Error('disk busy')
+
+          return { deny: 'disk busy' }
         }
       }
 
@@ -1612,6 +1626,7 @@ test('a failed store write is tried again on the next reading', async ($, on) =>
   await result('t3')
 
   expect(writes).toHaveLength(2)
+  expect(logs.filter(text => text.includes('the burst state could not be stored') && text.includes('disk busy'))).toHaveLength(1)
 })
 
 test('a broken stored burst state is ignored and logged', async ($, on) => {
@@ -2003,7 +2018,7 @@ describe('the resume note', () => {
       steps: [{ list: 'broken' }, { edit: A }, { report: toMain(A) }],
       expected: [{ text: 'done' }],
       fail: {
-        logs: ['headroom: the implementer could not be recorded: HooksError: no implementation for agent.list', 'headroom: the resume note could not be made: HooksError: no implementation for agent.list'],
+        logs: ['headroom: the implementer could not be recorded: HooksError: headroom: $.agent.list: list down', 'headroom: the resume note could not be made: HooksError: headroom: $.agent.list: list down'],
       },
     },
   ]
@@ -2023,7 +2038,7 @@ describe('the resume note', () => {
           counted.lists += 1
 
           if (listed.now === 'broken') {
-            throw new Error('list down')
+            return { deny: 'list down' }
           }
 
           return { value: listed.now }

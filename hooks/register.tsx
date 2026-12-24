@@ -143,7 +143,11 @@ const wake = async ($: EngineInterface, config: Ladders) => {
 
   const fresh = report(await bandOf($, config, readingOf(usage)))
 
-  await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
+  const submitted = await $.prompt.submit({ text: `headroom: the 5h window reset. Fresh reading:\n${fresh}` })
+
+  if (submitted.drop !== undefined) {
+    $.ui.log(`headroom: wake dropped: ${submitted.drop}`, { to: 'debug' })
+  }
 }
 
 const arm = async ($: EngineInterface, config: Ladders, resetsAt: string, used: number) => {
