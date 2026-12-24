@@ -22,7 +22,7 @@ export const span = (ms: number): string => {
 const isSameWindow = (resetsAt: string, limit: Limit, tuning: Tuning): boolean =>
   limit.resetsAt !== undefined && isSameReset(Date.parse(limit.resetsAt), Date.parse(resetsAt), tuning)
 
-/** The trail after one more reading: only change points and the newest kept, samples older than the lookback dropped but the newest of them, a reset or a drop starting it over. */
+/** The trail after one more reading: the first sample of each new value and the newest kept, then the samples older than the lookback dropped but the newest of them, so the value standing at the lookback start stays; a reset or a drop starts it over. */
 export const record = (prev: Trail | undefined, limit: Limit, now: number, tuning: Tuning): Trail | undefined => {
   const lookback = lookbackOf(limit.kind, tuning)
 
@@ -36,8 +36,9 @@ export const record = (prev: Trail | undefined, limit: Limit, now: number, tunin
       ? prev.samples.filter(sample => sample.at < now)
       : []
   const all = [...earlier, { at: now, used: limit.percentUsed }]
-  const standing = all.findLastIndex(sample => sample.at < now - lookback)
-  const samples = all.filter((sample, i) => i >= standing && (i === all.length - 1 || sample.used !== all[i - 1]?.used))
+  const changes = all.filter((sample, i) => i === all.length - 1 || sample.used !== all[i - 1]?.used)
+  const standing = changes.findLastIndex(sample => sample.at < now - lookback)
+  const samples = changes.slice(Math.max(standing, 0))
 
   return { resetsAt: limit.resetsAt, samples }
 }

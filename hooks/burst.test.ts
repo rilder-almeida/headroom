@@ -39,6 +39,22 @@ describe('record', () => {
     })
   }
 
+  test('[Success] When: the sample at the lookback start repeats the one before it ; Should: keep it and give 2 points over 20 minutes', () => {
+    const limit = { kind: 'five_hour', percentUsed: 14, resetsAt: R5 } as const
+    const got = record(trail(R5, [[30 * MIN, 12], [25 * MIN, 12]]), limit, NOW, T)
+
+    expect(got).toEqual(trail(R5, [[30 * MIN, 12], [0, 14]]))
+    expect(Math.round(usageRate(got, limit, NOW, T)! * HOUR * 1000) / 1000).toBe(6)
+  })
+
+  test('[Success] When: a trail of one sample per minute is written again ; Should: keep its rate', () => {
+    const limit = { kind: 'five_hour', percentUsed: 14, resetsAt: R5 } as const
+    const old = trail(R5, Array.from({ length: 25 }, (_, i): [number, number] => [(25 - i) * MIN, 25 - i > 15 ? 12 : 14]))
+
+    expect(usageRate(record(old, limit, NOW, T), limit, NOW, T)).toBe(usageRate(old, limit, NOW, T))
+    expect(usageRate(old, limit, NOW, T)).not.toBeNull()
+  })
+
   test('[Success] When: readings of 30, 30, 31, 31 come in minute by minute ; Should: keep the first 30 and both 31s', () => {
     const trailAt = (min: number, used: number, prev: Trail | undefined) =>
       record(prev, { kind: 'five_hour', percentUsed: used, resetsAt: R5 }, NOW + min * MIN, T)
