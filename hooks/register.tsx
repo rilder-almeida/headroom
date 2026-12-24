@@ -40,7 +40,6 @@ const calls = atom({ plugin: 'headroom', key: 'calls' } as const, 0)
 const held = atom({ plugin: 'headroom', key: 'held' } as const, {} as Held)
 const implementers = atom({ plugin: 'headroom', key: 'implementers' } as const, {} as Implementers)
 const tick = atom({ plugin: 'headroom', key: 'tick' } as const, 0)
-const switchedAt = atom({ plugin: 'headroom', key: 'switchedAt' } as const, null as string | null)
 
 const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 
@@ -359,7 +358,7 @@ const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
   return run
 }
 
-type Facts = { paths: Paths; pid: number; procStart: string | null; startedAt: string | null; writer: string }
+type Facts = { paths: Paths; pid: number; procStart: string | null; writer: string }
 
 const KNOWN: readonly string[] = Object.values(KIND)
 const NOTE = 'headroom: the shared file'
@@ -374,12 +373,6 @@ let working: SessionEntry['state'] = 'idle'
 const written = new Map<string, Facts>()
 
 const fieldOf = (value: unknown, key: string): unknown => (value as Record<string, unknown> | null | undefined)?.[key]
-
-const timeOf = (value: unknown): string | null => {
-  const ms = typeof value === 'number' || typeof value === 'string' ? new Date(value).getTime() : NaN
-
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString()
-}
 
 const recordOf = async ($: EngineInterface, paths: Paths, pid: number): Promise<unknown> =>
   JSON.parse(await $.fs.read(`${paths.root}/sessions/${pid}.json`))
@@ -413,7 +406,6 @@ const resolveFacts = async ($: EngineInterface): Promise<Facts> => {
     paths,
     pid,
     procStart: procStart === undefined || procStart === null ? null : String(procStart),
-    startedAt: timeOf(fieldOf(record, 'startedAt')),
     writer,
   }
 }
@@ -480,16 +472,11 @@ const shareNow = async (
   lastWindows = windowsShot
   written.set(id, known)
   const stamp = new Date(now).toISOString()
-  const switched = await read($, switchedAt).catch((error: unknown) => {
-    $.ui.log(`${NOTE} could not read the switch time: ${String(error)}`, { to: 'debug' })
-
-    return null
-  })
   const session: SessionEntry = {
     pid: known.pid,
     procStart: known.procStart,
     cwd: await $.session.cwd(),
-    startedAt: switched ?? known.startedAt ?? stamp,
+    startedAt: new Date((await $.session.usage()).startedAt).toISOString(),
     aliveAt: stamp,
     updatedAt: stamp,
     state: working,
@@ -769,14 +756,6 @@ export const register: Register = (on, options) => {
     if (e.reason !== 'clear' && e.reason !== 'resume') {
       beating?.cancel()
       beating = null
-    }
-
-    if (e.reason === 'clear' || e.reason === 'resume') {
-      const at = new Date(await $.clock.now()).toISOString()
-
-      await update($, switchedAt, () => at).catch((error: unknown) => {
-        $.ui.log(`${NOTE} could not keep the switch time: ${String(error)}`, { to: 'debug' })
-      })
     }
 
     const known = written.get(e.sessionId)

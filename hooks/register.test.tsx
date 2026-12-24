@@ -2653,7 +2653,7 @@ const aliveAtOf = (text: string | undefined): string | undefined => {
 const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
   const counted = { writes: 0, changes: 0, reads: 0, settings: 0 }
   const who = { id: 'sess-1' }
-  const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], isUsageDown: false, isIdDown: false }
+  const live = { percent: 30 as number | undefined, limits: [] as SessionRateLimit[], startedAt: NOW - HOUR, isUsageDown: false, isIdDown: false }
   const disk = diskOf(files, extra.manifest)
   const { hookEnv } = extra
   const { clock, logs } = await simulate(
@@ -2689,7 +2689,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
       'session.usage': () =>
         live.isUsageDown
           ? { deny: 'usage down' }
-          : { value: { startedAt: NOW, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
+          : { value: { startedAt: live.startedAt, context: { window: 1_000_000, tokens: 300_000, percent: live.percent }, rateLimits: live.limits } },
     },
     { files, stored: extra.stored, env: extra.env ?? { CLAUDE_CONFIG_DIR: CFG } },
   )
@@ -3004,152 +3004,58 @@ test('[Success] When: an idle session ends for another reason ; Should: stop the
   expect(counted.writes).toBe(after)
 })
 
-test('[Success] When: the first session of the process writes ; Should: take the startedAt of the record', async ($, on) => {
+test('[Success] When: a new session writes ; Should: take startedAt from the session usage', async ($, on) => {
   const files: Files = {}
-  const { measure } = await sharing($, on, files)
+  const { measure, live } = await sharing($, on, files)
 
+  live.startedAt = NOW - 2 * HOUR
   await measure(30)
 
-  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
 })
 
-test('[Success] When: the session ends for another reason and writes again ; Should: keep the startedAt of the record', async ($, on) => {
+test('[Success] When: a new id writes after a clear ; Should: take startedAt from the new session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock } = await sharing($, on, files)
-
-  await measure(30)
-  await clock.advance(5000)
-  await end('other')
-  await measure(31)
-
-  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
-})
-
-test('[Success] When: a new id writes after a clear ; Should: take the time of the clear as startedAt', async ($, on) => {
-  const files: Files = {}
-  const { measure, end, clock, who } = await sharing($, on, files)
+  const { measure, end, clock, who, live } = await sharing($, on, files)
 
   await measure(30)
   await clock.advance(5000)
   await end('clear')
   who.id = 'sess-2'
   record(files, 4242, 'sess-2')
+  live.startedAt = NOW + 5018
   await clock.advance(1000)
   await measure(31)
 
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5018).toISOString())
 })
 
-test('[Success] When: a new id writes after a resume ; Should: take the time of the resume as startedAt', async ($, on) => {
+test('[Success] When: a new id writes after a resume ; Should: take startedAt from the new session usage', async ($, on) => {
   const files: Files = {}
-  const { measure, end, clock, who } = await sharing($, on, files)
+  const { measure, end, clock, who, live } = await sharing($, on, files)
 
   await measure(30)
   await clock.advance(5000)
   await end('resume')
   who.id = 'sess-2'
   record(files, 4242, 'sess-2')
+  live.startedAt = NOW - 3 * HOUR
   await clock.advance(1000)
   await measure(31)
 
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
+  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW - 3 * HOUR).toISOString())
 })
 
-const keepsSwitch = (on: On): unknown[] => {
-  const kept: unknown[] = []
-
-  on('state.set', (_, e, next) => {
-    if (e.key === 'switchedAt') {
-      kept.push(e.value)
-    }
-
-    return next(e)
-  })
-
-  return kept
-}
-
-test('[Success] When: a clear comes, then a second session.start and a new id writes ; Should: keep the switch time in the session state and take it as startedAt', async ($, on) => {
+test('[Success] When: session.start runs a second time and the session writes again ; Should: keep startedAt from the session usage', async ($, on) => {
   const files: Files = {}
-  const kept = keepsSwitch(on)
-  const { measure, end, clock, who } = await sharing($, on, files)
+  const { measure, live } = await sharing($, on, files)
 
+  live.startedAt = NOW - 2 * HOUR
   await measure(30)
-  await clock.advance(5000)
-  await end('clear')
-
-  expect(kept).toEqual([new Date(NOW + 5000).toISOString()])
-
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  who.id = 'sess-2'
-  record(files, 4242, 'sess-2')
-  await clock.advance(1000)
   await measure(31)
 
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
-})
-
-test('[Success] When: a resume comes, then a second session.start and a new id writes ; Should: keep the switch time in the session state and take it as startedAt', async ($, on) => {
-  const files: Files = {}
-  const kept = keepsSwitch(on)
-  const { measure, end, clock, who } = await sharing($, on, files)
-
-  await measure(30)
-  await clock.advance(5000)
-  await end('resume')
-
-  expect(kept).toEqual([new Date(NOW + 5000).toISOString()])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  who.id = 'sess-2'
-  record(files, 4242, 'sess-2')
-  await clock.advance(1000)
-  await measure(31)
-
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW + 5000).toISOString())
-})
-
-test('[Success] When: a new module copy starts with a switch time the host kept and a new id writes ; Should: take that switch time as startedAt', async ($, on) => {
-  const files: Files = {}
-  const kept = new Date(NOW - 60_000).toISOString()
-
-  on('state.get', (_, e, next) => (e.key === 'switchedAt' ? { value: { value: kept, version: 1 } } : next(e)))
-  const { measure, who } = await sharing($, on, files)
-
-  who.id = 'sess-2'
-  record(files, 4242, 'sess-2')
-  await measure(31)
-
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(kept)
-})
-
-test('[Fail] When: the switch time cannot be read ; Should: log one line and take the startedAt of the record', async ($, on) => {
-  const files: Files = {}
-
-  on('state.get', (_, e, next) => (e.key === 'switchedAt' ? { deny: 'state gone' } : next(e)))
-  const { measure, logs } = await sharing($, on, files)
-
-  await measure(30)
-
-  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
-  expect(logs.filter(text => text.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not read the switch time: HooksError: headroom: $.state.get: state gone'])
-})
-
-test('[Fail] When: the switch time cannot be kept at a clear ; Should: log one line and take the startedAt of the record', async ($, on) => {
-  const files: Files = {}
-
-  on('state.set', (_, e, next) => (e.key === 'switchedAt' ? { deny: 'state full' } : next(e)))
-  const { measure, end, clock, who, logs } = await sharing($, on, files)
-
-  await measure(30)
-  await clock.advance(5000)
-  await end('clear')
-  who.id = 'sess-2'
-  record(files, 4242, 'sess-2')
-  await measure(31)
-
-  expect(stored(files)?.sessions['sess-2']?.startedAt).toBe(new Date(NOW - HOUR).toISOString())
-  expect(logs.filter(text => text.startsWith('headroom: the shared file'))).toEqual(['headroom: the shared file could not keep the switch time: HooksError: headroom: $.state.set: state full'])
+  expect(stored(files)?.sessions['sess-1']?.startedAt).toBe(new Date(NOW - 2 * HOUR).toISOString())
 })
 
 test('[Success] When: the context rises 11 points in one call ; Should: write the context burst', async ($, on) => {
@@ -3229,24 +3135,24 @@ test('[Success] When: the session ended for another reason and a measure follows
   expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
 })
 
-test('[Success] When: the record holds a string startedAt and a number procStart ; Should: copy them as text', async ($, on) => {
+test('[Success] When: the record holds a number procStart ; Should: copy it as text', async ($, on) => {
   const files: Files = {}
   const { measure } = await sharing($, on, files)
 
-  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', procStart: 12345, startedAt: '2026-11-23T10:00:00.000Z' }))
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', procStart: 12345 }))
   await measure(30)
 
-  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: '12345', startedAt: '2026-11-23T10:00:00.000Z' })
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: '12345' })
 })
 
-test('[Success] When: the record has no procStart and an unreadable startedAt ; Should: write a null procStart and the write time', async ($, on) => {
+test('[Success] When: the record has no procStart ; Should: write a null procStart', async ($, on) => {
   const files: Files = {}
   const { measure } = await sharing($, on, files)
 
-  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1', startedAt: 'yesterday' }))
+  putFile(files, RECORD, JSON.stringify({ sessionId: 'sess-1' }))
   await measure(30)
 
-  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null, startedAt: new Date(NOW).toISOString() })
+  expect(stored(files)?.sessions['sess-1']).toMatchObject({ procStart: null })
 })
 
 test('[Success] When: the record is JSON null or text ; Should: still write with a null procStart', async ($, on) => {
