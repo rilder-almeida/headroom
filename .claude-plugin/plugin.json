@@ -140,17 +140,29 @@
       "default": 75,
       "description": "When the 5-hour window passes this percent, headroom wakes the session at its reset. 0 turns the timer off."
     },
-    "burst_factor": {
+    "burst_5h_factor": {
       "type": "number",
-      "title": "Burst factor",
-      "default": 3,
-      "description": "How many times the sustainable rate (the rate that empties a window exactly at its reset) recent spend must reach to count as a usage burst."
-    },
-    "burst_release_factor": {
-      "type": "number",
-      "title": "Burst release factor",
+      "title": "5h burst factor",
       "default": 2,
-      "description": "A lit usage burst goes out only after recent spend stays below this many times the sustainable rate for a quarter of its lookback. Must not exceed burst_factor."
+      "description": "How many times the sustainable rate (the rate that empties a window exactly at its reset) recent 5-hour spend must reach to count as a usage burst."
+    },
+    "burst_7d_factor": {
+      "type": "number",
+      "title": "7d burst factor",
+      "default": 3,
+      "description": "How many times the sustainable rate recent 7-day spend must reach to count as a usage burst."
+    },
+    "burst_5h_release_factor": {
+      "type": "number",
+      "title": "5h burst release factor",
+      "default": 1.3,
+      "description": "A lit 5-hour usage burst goes out only after recent spend stays below this many times the sustainable rate for a quarter of its lookback. Must not exceed burst_5h_factor."
+    },
+    "burst_7d_release_factor": {
+      "type": "number",
+      "title": "7d burst release factor",
+      "default": 2,
+      "description": "A lit 7-day usage burst goes out only after recent spend stays below this many times the sustainable rate for a quarter of its lookback. Must not exceed burst_7d_factor."
     },
     "burst_5h_minutes": {
       "type": "number",

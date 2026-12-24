@@ -23,8 +23,7 @@ export type Forecasts = Partial<Record<string, Forecast>>
 
 /** The calibration numbers behind bursts, forecasts and the reset timer, durations in milliseconds. */
 export type Tuning = {
-  burstFactor: number
-  releaseFactor: number
+  burst: { five_hour: { factor: number; release: number }; seven_day: { factor: number; release: number } }
   lookback: { five_hour: number; seven_day: number }
   contextCalls: number
   contextRise: number

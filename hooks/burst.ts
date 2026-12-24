@@ -91,16 +91,17 @@ const WORSE = 1.5
 export const usageRule = (kind: string, tuning: Tuning): Rule | undefined => {
   const window = windowOf(kind)
   const lookback = lookbackOf(kind, tuning)
+  const factors = kind === 'five_hour' || kind === 'seven_day' ? tuning.burst[kind] : undefined
 
-  if (window === undefined || lookback === undefined) {
+  if (window === undefined || lookback === undefined || factors === undefined) {
     return undefined
   }
 
   const safe = 100 / window.length
 
   return {
-    on: tuning.burstFactor * safe,
-    off: tuning.releaseFactor * safe,
+    on: factors.factor * safe,
+    off: factors.release * safe,
     settle: lookback / 4,
     pause: lookback,
     isWorse: (value, told) => value >= told * WORSE,

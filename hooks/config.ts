@@ -83,8 +83,10 @@ const HOUR = 60 * MINUTE
 type Knob = { key: string; fallback: number; unit: number } & ({ min: number; isWhole?: boolean } | { above: number; isWhole?: never })
 
 const KNOBS = {
-  burstFactor: { key: 'burst_factor', fallback: 3, unit: 1, min: 1 },
-  releaseFactor: { key: 'burst_release_factor', fallback: 2, unit: 1, above: 0 },
+  burstFactor5h: { key: 'burst_5h_factor', fallback: 2, unit: 1, min: 1 },
+  burstFactor7d: { key: 'burst_7d_factor', fallback: 3, unit: 1, min: 1 },
+  releaseFactor5h: { key: 'burst_5h_release_factor', fallback: 1.3, unit: 1, above: 0 },
+  releaseFactor7d: { key: 'burst_7d_release_factor', fallback: 2, unit: 1, above: 0 },
   lookback5h: { key: 'burst_5h_minutes', fallback: 20, unit: MINUTE, min: 1 },
   lookback7d: { key: 'burst_7d_hours', fallback: 3, unit: HOUR, min: 1 },
   contextCalls: { key: 'burst_context_calls', fallback: 5, unit: 1, min: 1, isWhole: true },
@@ -127,12 +129,15 @@ const tuning = (options: Record<string, unknown>): Tuning => {
     }
   }
 
-  below(KNOBS.releaseFactor, KNOBS.burstFactor)
+  below(KNOBS.releaseFactor5h, KNOBS.burstFactor5h)
+  below(KNOBS.releaseFactor7d, KNOBS.burstFactor7d)
   below(KNOBS.contextRelease, KNOBS.contextRise)
 
   return {
-    burstFactor: knob(options, KNOBS.burstFactor),
-    releaseFactor: knob(options, KNOBS.releaseFactor),
+    burst: {
+      five_hour: { factor: knob(options, KNOBS.burstFactor5h), release: knob(options, KNOBS.releaseFactor5h) },
+      seven_day: { factor: knob(options, KNOBS.burstFactor7d), release: knob(options, KNOBS.releaseFactor7d) },
+    },
     lookback: { five_hour: knob(options, KNOBS.lookback5h), seven_day: knob(options, KNOBS.lookback7d) },
     contextCalls: knob(options, KNOBS.contextCalls),
     contextRise: knob(options, KNOBS.contextRise),

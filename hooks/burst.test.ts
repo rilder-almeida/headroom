@@ -111,13 +111,22 @@ describe('rules', () => {
     const rule = usageRule('five_hour', T)
 
     expect([rule?.on, rule?.off, rule?.settle, rule?.pause].map(one => (one === undefined ? one : Math.round(one * 1e9) / 1e9))).toEqual([
-      Math.round((60 / HOUR) * 1e9) / 1e9,
-      Math.round((40 / HOUR) * 1e9) / 1e9,
+      Math.round(((2 * 100) / (5 * HOUR)) * 1e9) / 1e9,
+      Math.round(((1.3 * 100) / (5 * HOUR)) * 1e9) / 1e9,
       5 * MIN,
       20 * MIN,
     ])
     expect(rule?.isWorse(1.5, 1)).toBe(true)
     expect(rule?.isWorse(1.4, 1)).toBe(false)
+  })
+
+  test('the 7d usage rule in percent per millisecond', () => {
+    const rule = usageRule('seven_day', T)
+
+    expect([rule?.on, rule?.off].map(one => (one === undefined ? one : Math.round(one * 1e9) / 1e9))).toEqual([
+      Math.round(((3 * 100) / (168 * HOUR)) * 1e9) / 1e9,
+      Math.round(((2 * 100) / (168 * HOUR)) * 1e9) / 1e9,
+    ])
   })
 
   test('an unknown window has no rule', () => {
@@ -162,7 +171,7 @@ describe('span', () => {
 })
 
 describe('tuned rules', () => {
-  const tuned = ladders({ burst_factor: 2, burst_release_factor: 1, burst_context_calls: 2, burst_context_points: 5, burst_context_release_points: 1 }).tuning
+  const tuned = ladders({ burst_5h_factor: 2, burst_5h_release_factor: 1, burst_context_calls: 2, burst_context_points: 5, burst_context_release_points: 1 }).tuning
 
   test('a lower factor lights at 2x and releases at 1x', () => {
     const rule = usageRule('five_hour', tuned)
