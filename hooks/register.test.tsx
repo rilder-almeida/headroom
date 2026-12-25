@@ -2733,9 +2733,9 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
     who,
     clock,
     live,
-    tool: async (percent: number, used: number, after = 0) => {
+    tool: async (percent: number, used: number, after = 0, kind: SessionRateLimit['kind'] = 'five_hour') => {
       live.percent = percent
-      live.limits = [{ kind: 'five_hour', percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
+      live.limits = [{ kind, percentUsed: used, resetsAt: resetIn(2.5 * HOUR) }]
       await clock.advance(after)
 
       return $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: `t${percent}-${used}-${after}` })
@@ -3158,21 +3158,37 @@ test('[Success] When: the context rises 11 points in one call ; Should: write th
   expect(about(logs, SHARED)).toEqual([])
 })
 
-test('[Success] When: only a usage burst goes out ; Should: write once more with the same points', async ($, on) => {
-  const files: Files = {}
-  const burst = { latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} }
-  const samples = { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } }
-  const { tool, counted, logs } = await sharing($, on, files, { stored: { burst, samples } })
+for (const row of [
+  {
+    name: '[Success] When: only a 5h usage burst goes out ; Should: write once more with the same points',
+    kind: 'five_hour',
+    burst: { latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} },
+    samples: { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } },
+    steps: [0, 21 * MINUTE, 6 * MINUTE],
+  },
+  {
+    name: '[Success] When: only a 7d usage burst goes out ; Should: write once more with the same points',
+    kind: 'seven_day',
+    burst: { latches: { seven_day: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} },
+    samples: { seven_day: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } },
+    steps: [0, 21 * MINUTE, 46 * MINUTE],
+  },
+] satisfies { name: string; kind: 'five_hour' | 'seven_day'; burst: object; samples: object; steps: [number, number, number] }[]) {
+  test(row.name, async ($, on) => {
+    const files: Files = {}
+    const { burst, samples } = row
+    const { tool, counted, logs } = await sharing($, on, files, { stored: { burst, samples } })
 
-  await tool(30, 30)
-  await tool(30, 30, 21 * MINUTE)
-  const before = counted.changes
+    await tool(30, 30, row.steps[0], row.kind)
+    await tool(30, 30, row.steps[1], row.kind)
+    const before = counted.changes
 
-  await tool(30, 30, 6 * MINUTE)
+    await tool(30, 30, row.steps[2], row.kind)
 
-  expect([before, counted.changes]).toEqual([0, 1])
-  expect(about(logs, SHARED)).toEqual([])
-})
+    expect([before, counted.changes]).toEqual([0, 1])
+    expect(about(logs, SHARED)).toEqual([])
+  })
+}
 
 test('[Success] When: a limit has no reset time or an unknown kind ; Should: write no window and no extra write', async ($, on) => {
   const files: Files = {}
