@@ -88,7 +88,7 @@ export const isBehind = (entry: SessionEntry, all: readonly SessionEntry[]): boo
 }
 
 /** A number rounded to one decimal. */
-export const tenth = (percent: number): number => Math.round(percent * 10) / 10
+export const tenth = (value: number): number => Math.round(value * 10) / 10
 
 const isListed = (list: readonly HistoryEntry[], resetsAt: string, tuning: Tuning): boolean =>
   list.some(one => isSameReset(Date.parse(one.resetsAt), Date.parse(resetsAt), tuning))
