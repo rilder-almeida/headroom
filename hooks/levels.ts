@@ -1,4 +1,5 @@
 import type { Action, Active, Held, Hit, Level, LevelName, Tuning } from '../types'
+import type { Projection } from './forecast'
 
 /** One rate-limit window as the engine reports it. */
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
@@ -40,9 +41,6 @@ export const windowOf = (kind: Kind): { length: number; label: '5h' | '7d' } => 
 const highest = (value: number, ladder: readonly Level[]): Level | undefined =>
   ladder.filter(level => level.at <= value).at(-1)
 
-const marginOf = (key: string, tuning: Tuning): number =>
-  key === 'context' || isKind(key) ? tuning.margin[key] : 0
-
 /** The level a value stands at: the highest it reaches, or a higher level it held before while it sits within the margin below it. */
 export const settle = (value: number, ladder: readonly Level[], held: LevelName | undefined, margin: number): Level | undefined => {
   const reached = highest(value, ladder)
@@ -62,57 +60,61 @@ export const contextHit = (
     return null
   }
 
-  const level = settle(percent, ladder, held.context, marginOf('context', tuning))
+  const level = settle(percent, ladder, held.context, tuning.margin.context)
 
   return level === undefined ? null : { ladder: 'context', level, value: percent }
 }
 
-/** How much faster than an even spread to its reset a window is spent, in percent, once the warm-up share of the window has passed. */
+/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, null inside the warm-up share of the window or without a projection. */
 export const paceOf = (
   limit: Limit,
   now: number,
+  projection: Projection | null,
   warmup: number,
-): { value: number; window: '5h' | '7d' } | null => {
-  const window = isKind(limit.kind) ? windowOf(limit.kind) : undefined
+  full: number,
+): number | null => {
   const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
 
-  if (window === undefined || Number.isNaN(reset)) {
+  if (!isKind(limit.kind) || Number.isNaN(reset)) {
     return null
   }
 
+  const { length } = windowOf(limit.kind)
   const left = reset - now
-  const elapsed = window.length - left
 
-  if (left <= 0 || left > window.length || elapsed < window.length * warmup) {
+  if (left <= 0 || length - left < length * warmup) {
     return null
   }
 
-  return {
-    value: Math.round((limit.percentUsed * window.length) / elapsed) - 100,
-    window: window.label,
+  if (limit.percentUsed >= 100) {
+    return full
   }
+
+  return projection === null
+    ? null
+    : Math.round((100 * (projection.atReset - limit.percentUsed)) / (100 - limit.percentUsed)) - 100
 }
 
 /** The pace level one window stands at, the margin holding its last level, or null. */
-export const windowHit = (limit: Limit, now: number, ladder: readonly Level[], held: Held, tuning: Tuning): Hit | null => {
-  const pace = paceOf(limit, now, tuning.warmup)
-  const level = pace === null ? undefined : settle(pace.value, ladder, held[limit.kind], marginOf(limit.kind, tuning))
+export const windowHit = (limit: Limit, pace: number | null, ladder: readonly Level[], held: Held, tuning: Tuning): Hit | null => {
+  if (!isKind(limit.kind) || pace === null) {
+    return null
+  }
 
-  return pace === null || level === undefined
-    ? null
-    : { ladder: 'pace', level, value: pace.value, window: pace.window }
+  const level = settle(pace, ladder, held[limit.kind], tuning.margin[limit.kind])
+
+  return level === undefined ? null : { ladder: 'pace', level, value: pace, window: windowOf(limit.kind).label }
 }
 
 /** The highest pace level any window reaches, ties going to the larger value. */
 export const paceHit = (
-  limits: readonly Limit[],
-  now: number,
+  paces: readonly { limit: Limit; pace: number | null }[],
   ladder: readonly Level[],
   held: Held,
   tuning: Tuning,
 ): Hit | null =>
-  limits
-    .map(limit => windowHit(limit, now, ladder, held, tuning))
+  paces
+    .map(one => windowHit(one.limit, one.pace, ladder, held, tuning))
     .reduce<Hit | null>(
       (worst, hit) =>
         hit !== null &&

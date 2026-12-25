@@ -15,20 +15,13 @@ export type Hit =
 /** The current level of each ladder, null when none is reached. */
 export type Active = { context: Hit | null; pace: Hit | null }
 
-/** The smoothed spend of one window: the last reading and its rate, in percent per millisecond. */
-export type Forecast = { at: number; used: number; resetsAt: string; rate: number }
-
-/** The forecast of each rate-limit window kind seen so far. */
-export type Forecasts = Partial<Record<string, Forecast>>
-
-/** The calibration numbers behind bursts, forecasts and the reset timer, durations in milliseconds. */
+/** The calibration numbers behind bursts, projections and the reset timer, durations in milliseconds. */
 export type Tuning = {
   burst: { five_hour: { factor: number; release: number }; seven_day: { factor: number; release: number } }
   lookback: { five_hour: number; seven_day: number }
   contextCalls: number
   contextRise: number
   contextRelease: number
-  halfLife: { five_hour: number; seven_day: number }
   margin: { context: number; five_hour: number; seven_day: number }
   jitter: number
   warmup: number
@@ -82,7 +75,6 @@ declare module 'claude-code' {
       grant: Shaped<Grant>
       armedFor: Shaped<Armed | null>
       reading: Reading | null
-      forecast: Forecasts
       details: boolean
       samples: Samples
       trail: number[]

@@ -17,7 +17,8 @@ const band = (
   trail: number[] = [],
   samples: Samples = {},
   latches: Latches = {},
-): BandInput => ({ reading: { context, rateLimits }, stored: {}, samples, trail, latches, held: {}, implementers: {}, config: ladders({}), now: NOW, offset: () => 0 })
+  history: BandInput['history'] = {},
+): BandInput => ({ reading: { context, rateLimits }, history, samples, trail, latches, held: {}, implementers: {}, config: ladders({}), now: NOW, offset: () => 0 })
 
 const LIT = { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null }
 
@@ -41,29 +42,36 @@ describe('summary', () => {
       {
         name: '[Success] When: one window lasts and one runs out ; Should: say which lasts and which runs out',
         input: band(31, [CALM_5H, CALM_7D]),
-        expected: 'Context is ok at 31%. The 5h window is ok at -8% pace and lasts to its reset at 14:30. The 7d window is ok at +4% pace and runs out 6h27 before its reset, on Saturday at 17:32.',
+        expected: 'Context is ok at 31%. The 5h window is ok at -15% pace and lasts to its reset at 14:30. The 7d window is ok at +8% pace and runs out 6h27 before its reset, on Saturday at 17:32.',
       },
       {
         name: '[Success] When: both windows run out early ; Should: name the tighter limit',
         input: band(52, [TIGHT_5H, TIGHT_7D]),
-        expected: 'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44. The 7d window is warm at +39% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
+        expected: 'Context is warm at 52%. The 5h window is warm at +31% pace and runs out 32m before its reset, at 13:44. The 7d window is hot at +70% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
       },
       {
         name: '[Success] When: a 5h burst and a context burst are on ; Should: report the rise and the burst rate',
         input: band(52, [TIGHT_5H, TIGHT_7D], [41, 52], SPIKE, { context: LIT, five_hour: LIT }),
-        expected: 'Context is warm at 52%, up 11% in the last 1 tool call. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44. The last 20 minutes burned 60% per hour, enough to empty it by 12:39. The 7d window is warm at +39% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
+        expected: 'Context is warm at 52%, up 11% in the last 1 tool call. The 5h window is over at +251% pace and runs out 1h38 before its reset, at 12:39. The last 20 minutes burned 60% per hour, enough to empty it by 12:39. The 7d window is hot at +70% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
       },
       {
         name: '[Success] When: a burst would not empty the window ; Should: report the rate without a run-out',
         input: band(31, [{ kind: 'five_hour', percentUsed: 46, resetsAt: at(30 * MIN) }], [], {
           five_hour: { resetsAt: at(30 * MIN), samples: [{ at: NOW - 20 * MIN, used: 26 }, { at: NOW, used: 46 }] },
         }, { five_hour: LIT }),
-        expected: 'Context is ok at 31%. The 5h window is ok at -49% pace and lasts to its reset at 12:30. The last 20 minutes burned 60% per hour.',
+        expected: 'Context is ok at 31%. The 5h window is ok at -44% pace and lasts to its reset at 12:30. The last 20 minutes burned 60% per hour.',
       },
       {
         name: '[Success] When: the windows come in reverse order ; Should: describe 5h before 7d',
         input: band(52, [TIGHT_7D, TIGHT_5H]),
-        expected: 'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44. The 7d window is warm at +39% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
+        expected: 'Context is warm at 52%. The 5h window is warm at +31% pace and runs out 32m before its reset, at 13:44. The 7d window is hot at +70% pace and runs out 1d 23h before its reset, on Saturday at 07:41, so 5h is the tighter limit now.',
+      },
+      {
+        name: '[Success] When: a window has history ; Should: say its pace from the projection',
+        input: band(10, [{ kind: 'five_hour', percentUsed: 50, resetsAt: at(2 * HOUR) }], [], {}, {}, {
+          five_hour: [17, 17, 17, 17].map(final => ({ resetsAt: at(-HOUR), final })),
+        }),
+        expected: 'Context is ok at 10%. The 5h window is ok at -51% pace and lasts to its reset at 14:00.',
       },
       {
         name: '[Success] When: there is no subscription ; Should: describe the context only',
@@ -73,7 +81,7 @@ describe('summary', () => {
       {
         name: '[Success] When: the context is unknown ; Should: describe the windows only',
         input: band(undefined, [CALM_5H]),
-        expected: 'The 5h window is ok at -8% pace and lasts to its reset at 14:30.',
+        expected: 'The 5h window is ok at -15% pace and lasts to its reset at 14:30.',
       },
       {
         name: '[Success] When: a window is young ; Should: leave it out',
@@ -93,7 +101,7 @@ describe('summary', () => {
       {
         name: '[Success] When: the offset is west of UTC ; Should: print local clock times',
         input: { ...band(52, [TIGHT_5H]), offset: () => 180 },
-        expected: 'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 10:44.',
+        expected: 'Context is warm at 52%. The 5h window is warm at +31% pace and runs out 32m before its reset, at 10:44.',
       },
     ] satisfies { name: string; input: BandInput; expected: string }[]) {
       expect(summary(readingsOf(row.input)), row.name).toBe(row.expected)
@@ -126,7 +134,7 @@ describe('summary', () => {
     const spike = band(52, [TIGHT_5H], [41, 52], SPIKE)
 
     expect(summary(readingsOf(spike))).toBe(
-      'Context is warm at 52%. The 5h window is ok at +12% pace and runs out 32m before its reset, at 13:44.',
+      'Context is warm at 52%. The 5h window is warm at +31% pace and runs out 32m before its reset, at 13:44.',
     )
   })
 
@@ -136,7 +144,7 @@ describe('summary', () => {
       now: NOW,
       offset: () => 0,
       context: { figure: null, isBurst: false, rise: null },
-      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false, burst: null }],
+      windows: [{ limit, label: 'spend_limit', isKnown: false, isReset: false, projection: null, pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + HOUR }, out: null, isBurst: false, burst: null }],
     }
 
     expect(summary(readings)).toBe('')

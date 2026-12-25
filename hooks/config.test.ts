@@ -22,7 +22,6 @@ const DEFAULTS = {
     contextCalls: 5,
     contextRise: 10,
     contextRelease: 5,
-    halfLife: { five_hour: 3_600_000, seven_day: 24 * 3_600_000 },
     margin: { context: 0, five_hour: 10, seven_day: 5 },
     jitter: 5 * 60_000,
     warmup: 0.1,
@@ -51,7 +50,7 @@ test('non-ascending thresholds refuse', () => {
 })
 
 test('old keys are not read', () => {
-  expect(ladders({ context_critical_at: 10, pace_tight_action: 'block', burst_factor: 5, burst_release_factor: 4 })).toEqual(DEFAULTS)
+  expect(ladders({ context_critical_at: 10, pace_tight_action: 'block', burst_factor: 5, burst_release_factor: 4, forecast_5h_half_life_minutes: 30, forecast_7d_half_life_hours: 12 })).toEqual(DEFAULTS)
 })
 
 test('the burst symbol is configurable', () => {
@@ -77,8 +76,6 @@ test('tuning values override defaults in their units', () => {
     burst_context_calls: 3,
     burst_context_points: 8,
     burst_context_release_points: 4,
-    forecast_5h_half_life_minutes: 30,
-    forecast_7d_half_life_hours: 12,
     context_margin: 2,
     pace_5h_margin: 8,
     pace_7d_margin: 3,
@@ -93,7 +90,6 @@ test('tuning values override defaults in their units', () => {
     contextCalls: 3,
     contextRise: 8,
     contextRelease: 4,
-    halfLife: { five_hour: 30 * 60_000, seven_day: 12 * 3_600_000 },
     margin: { context: 2, five_hour: 8, seven_day: 3 },
     jitter: 0,
     warmup: 0,

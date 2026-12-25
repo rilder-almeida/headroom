@@ -194,18 +194,6 @@
       "default": 5,
       "description": "A lit context burst goes out only after the rise over its tool calls stays below this many points for a quarter of those calls. Must not exceed burst_context_points."
     },
-    "forecast_5h_half_life_minutes": {
-      "type": "number",
-      "title": "5h forecast half-life (minutes)",
-      "default": 60,
-      "description": "How long a 5-hour reading takes to weigh half as much in the run-out forecast. Shorter follows recent spend faster and jumps more."
-    },
-    "forecast_7d_half_life_hours": {
-      "type": "number",
-      "title": "7d forecast half-life (hours)",
-      "default": 24,
-      "description": "How long a 7-day reading takes to weigh half as much in the run-out forecast."
-    },
     "reset_jitter_minutes": {
       "type": "number",
       "title": "Reset jitter (minutes)",

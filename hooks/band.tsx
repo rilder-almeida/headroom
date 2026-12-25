@@ -1,18 +1,20 @@
 import type { Color } from 'claude-code'
 
-import type { Forecasts, Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
+import type { Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
 import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
 import { contextRise, lookbackOf, usageRate } from './burst'
-import { duration, outIn, step } from './forecast'
+import { duration, projectionOf } from './forecast'
+import type { Projection } from './forecast'
 import { summary } from './summary'
 import { contextHit, isKind, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
-import type { Limit } from './levels'
+import type { Kind, Limit } from './levels'
+import type { HistoryEntry } from './state'
 
-/** What the band draws from: the last reading, the stored forecasts, burst history and latches, the recorded implementers, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
+/** What the band draws from: the last reading, the window history, burst samples and latches, the recorded implementers, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
 export type BandInput = {
   reading: Reading | null
-  stored: Forecasts
+  history: Partial<Record<Kind, readonly HistoryEntry[]>>
   samples: Samples
   trail: readonly number[]
   latches: Latches
@@ -29,12 +31,13 @@ export type Span = { text: string; color?: Color }
 /** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
 export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
 
-/** One window's reading at the band's time: its label, reset state, pace, run-out and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
+/** One window's reading at the band's time: its label, reset state, projection, pace, run-out and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
 export type WindowReading = {
   limit: Limit
   label: string
   isKnown: boolean
   isReset: boolean
+  projection: Projection | null
   pace: Pace | null
   out: number | null
   isBurst: boolean
@@ -60,26 +63,29 @@ const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const { now, config } = band
   const known = isKind(limit.kind) ? windowOf(limit.kind) : undefined
   const reset = Date.parse(limit.resetsAt ?? '')
-  const paced = paceOf(limit, now, config.tuning.warmup)
   const isBurst = band.latches[limit.kind]?.isOn === true
   const rate = isBurst ? usageRate(band.samples[limit.kind], limit, now, config.tuning) : null
   const lookback = lookbackOf(limit.kind, config.tuning)
+  const history = isKind(limit.kind) ? (band.history[limit.kind] ?? []) : []
+  const projection = projectionOf(limit, now, history, rate, config.tuning)
+  const value = paceOf(limit, now, projection, config.tuning.warmup, Math.max(...config.pace.map(level => level.at)))
 
   return {
     limit,
     label: known?.label ?? limit.kind,
     isKnown: known !== undefined,
     isReset: reset <= now,
+    projection,
     pace:
-      paced === null
+      value === null
         ? null
         : {
-            value: paced.value,
-            level: windowHit(limit, now, config.pace, band.held, config.tuning)?.level.name ?? 'ok',
-            range: rangeOf(paced.value, config.pace),
+            value,
+            level: windowHit(limit, value, config.pace, band.held, config.tuning)?.level.name ?? 'ok',
+            range: rangeOf(value, config.pace),
             reset,
           },
-    out: outIn(step(band.stored[limit.kind], limit, now, config.tuning), limit, now),
+    out: projection?.outIn ?? null,
     isBurst,
     burst: rate === null || lookback === undefined ? null : { rate, lookback },
   }

@@ -92,8 +92,6 @@ const KNOBS = {
   contextCalls: { key: 'burst_context_calls', fallback: 5, unit: 1, min: 1, isWhole: true },
   contextRise: { key: 'burst_context_points', fallback: 10, unit: 1, min: 1 },
   contextRelease: { key: 'burst_context_release_points', fallback: 5, unit: 1, min: 0 },
-  halfLife5h: { key: 'forecast_5h_half_life_minutes', fallback: 60, unit: MINUTE, min: 1 },
-  halfLife7d: { key: 'forecast_7d_half_life_hours', fallback: 24, unit: HOUR, min: 1 },
   contextMargin: { key: 'context_margin', fallback: 0, unit: 1, min: 0 },
   margin5h: { key: 'pace_5h_margin', fallback: 10, unit: 1, min: 0 },
   margin7d: { key: 'pace_7d_margin', fallback: 5, unit: 1, min: 0 },
@@ -142,7 +140,6 @@ const tuning = (options: Record<string, unknown>): Tuning => {
     contextCalls: knob(options, KNOBS.contextCalls),
     contextRise: knob(options, KNOBS.contextRise),
     contextRelease: knob(options, KNOBS.contextRelease),
-    halfLife: { five_hour: knob(options, KNOBS.halfLife5h), seven_day: knob(options, KNOBS.halfLife7d) },
     margin: {
       context: knob(options, KNOBS.contextMargin),
       five_hour: knob(options, KNOBS.margin5h),

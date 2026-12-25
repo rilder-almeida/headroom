@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { duration, historyRate, isForecast, outIn, projectionOf, step } from './forecast'
-import type { Forecast } from './forecast'
+import { duration, historyRate, projectionOf } from './forecast'
 import { ladders } from './config'
 import type { HistoryEntry } from './state'
 
@@ -11,66 +10,6 @@ const MIN = 60_000
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 10, 25, 12)
 const at = (ms: number) => new Date(NOW + ms).toISOString()
-
-const R7 = at(84 * HOUR)
-const r0 = 0.5 / HOUR
-const prev7: Forecast = { at: NOW - 24 * HOUR, used: 20, resetsAt: R7, rate: r0 }
-const seed5 = 61 / (163 * MIN)
-
-describe('step', () => {
-  for (const [name, prev, limit, now, expected] of [
-    ['seeds on the first reading', undefined, { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }, NOW, seed5],
-    ['keeps a steady rate', prev7, { kind: 'seven_day', percentUsed: 20 + r0 * 24 * HOUR, resetsAt: R7 }, NOW, r0],
-    ['weighs one half-life as half', prev7, { kind: 'seven_day', percentUsed: 20 + 2 * r0 * 24 * HOUR, resetsAt: R7 }, NOW, 1.5 * r0],
-    ['keeps a reset 4:59 apart', prev7, { kind: 'seven_day', percentUsed: 20 + 2 * r0 * 24 * HOUR, resetsAt: at(84 * HOUR + 299_000) }, NOW, 1.5 * r0],
-    ['reseeds on a reset 5:01 apart', prev7, { kind: 'seven_day', percentUsed: 44, resetsAt: at(84 * HOUR + 301_000) }, NOW, 44 / (84 * HOUR - 301_000)],
-    ['ignores reset jitter', prev7, { kind: 'seven_day', percentUsed: 20 + 2 * r0 * 24 * HOUR, resetsAt: at(84 * HOUR + 30_000) }, NOW, 1.5 * r0],
-    ['reseeds on a new reset', prev7, { kind: 'seven_day', percentUsed: 44, resetsAt: at(86 * HOUR) }, NOW, 44 / (82 * HOUR)],
-    ['reseeds when usage drops', prev7, { kind: 'seven_day', percentUsed: 10, resetsAt: R7 }, NOW, 10 / (84 * HOUR)],
-  ] as const) {
-    test(name, () => {
-      const got = step(prev, limit, now, T)
-
-      expect(Math.abs((got?.rate ?? NaN) / expected - 1)).toBeLessThan(1e-9)
-      expect(got).toMatchObject({ at: now, used: limit.percentUsed, resetsAt: limit.resetsAt })
-    })
-  }
-
-  for (const [name, prev, limit, now, expected] of [
-    ['no time passed', prev7, { kind: 'seven_day', percentUsed: 30, resetsAt: R7 }, prev7.at, prev7],
-    ['the clock went back', prev7, { kind: 'seven_day', percentUsed: 30, resetsAt: R7 }, prev7.at - HOUR, prev7],
-    ['first 10% of the window', undefined, { kind: 'five_hour', percentUsed: 5, resetsAt: at(4.6 * HOUR) }, NOW, undefined],
-    ['an unknown window', undefined, { kind: 'spend_limit', percentUsed: 50, resetsAt: at(HOUR) }, NOW, undefined],
-    ['no reset time', undefined, { kind: 'five_hour', percentUsed: 50 }, NOW, undefined],
-  ] as const) {
-    test(name, () => {
-      expect(step(prev, limit, now, T)).toEqual(expected)
-    })
-  }
-})
-
-describe('outIn', () => {
-  const limit = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
-  const state = (rate: number): Forecast => ({ at: NOW, used: 61, resetsAt: limit.resetsAt, rate })
-
-  for (const [name, forecast, used, expected] of [
-    ['runs out before the reset', state(22.4 / HOUR), 61, (39 / 22.4) * HOUR],
-    ['no spend', state(0), 61, null],
-    ['runs out after the reset', state(5 / HOUR), 61, null],
-    ['no forecast', undefined, 61, null],
-    ['usage past 100%', state(1 / HOUR), 104, 0],
-  ] as const) {
-    test(name, () => {
-      const got = outIn(forecast, { ...limit, percentUsed: used }, NOW)
-
-      if (expected === null) {
-        expect(got).toBeNull()
-      } else {
-        expect(Math.abs((got ?? 0) - expected)).toBeLessThan(1000)
-      }
-    })
-  }
-})
 
 describe('duration', () => {
   for (const [ms, expected] of [
@@ -82,19 +21,6 @@ describe('duration', () => {
   ] as const) {
     test(expected, () => {
       expect(duration(ms)).toBe(expected)
-    })
-  }
-})
-
-describe('isForecast', () => {
-  for (const [name, value, expected] of [
-    ['a forecast', { at: 1, used: 2, resetsAt: 'x', rate: 3 }, true],
-    ['no rate', { at: 1, used: 2, resetsAt: 'x' }, false],
-    ['null', null, false],
-    ['a string', 'x', false],
-  ] as const) {
-    test(name, () => {
-      expect(isForecast(value)).toBe(expected)
     })
   }
 })
@@ -176,6 +102,16 @@ describe('projectionOf', () => {
       rate: 105.1 / (4.5 * HOUR), atReset: 146.71, outAfter: 0,
     },
     {
+      name: '[Success] When: usage is past 100% ; Should: run out now',
+      used: 104, left: 2 * HOUR, history: steady, burstRate: null, warmup: T.warmup,
+      rate: 109.1 / (4.5 * HOUR), atReset: 152.49, outAfter: 0,
+    },
+    {
+      name: '[Success] When: nothing is spent and no history exists ; Should: project no rate and no run-out',
+      used: 0, left: 2.5 * HOUR, history: [], burstRate: null, warmup: T.warmup,
+      rate: 0, atReset: 0, outAfter: null,
+    },
+    {
       name: '[Success] When: 20 minutes into the window with history ; Should: project inside the warm-up',
       used: 5, left: 5 * HOUR - 20 * MIN, history: steady, burstRate: null, warmup: T.warmup,
       rate: 10.1 / (11 / 6 * HOUR), atReset: 30.71, outAfter: null,
@@ -184,7 +120,7 @@ describe('projectionOf', () => {
     test(name, () => {
       const got = projectionOf(five(used, left), NOW, history, burstRate, { ...T, warmup })
 
-      expect(Math.abs((got?.rate ?? NaN) / rate - 1)).toBeLessThan(1e-9)
+      expect(Math.abs((got?.rate ?? NaN) - rate) * HOUR).toBeLessThan(1e-9)
       expect(Math.abs((got?.atReset ?? NaN) - atReset)).toBeLessThan(0.01)
 
       if (outAfter === null) {

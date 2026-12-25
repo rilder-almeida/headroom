@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentStatus, EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { Active, Armed, Forecasts, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
+import type { Active, Armed, Grant, Held, Hit, Implementers, Latches, Reading, Samples } from '../types'
 import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full, readingsOf, report } from './band'
 import type { BandInput, Readings, Span } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
-import { duration, isForecast, isSameReset, step } from './forecast'
+import { duration, isSameReset } from './forecast'
 import { commitShared, pathsOf } from './state'
 import type { Paths, SessionEntry } from './state'
 import { clockAt, summary } from './summary'
@@ -22,7 +22,6 @@ import {
   paceHit,
   sameGate,
   sameLevels,
-  windowHit,
   windowOf,
 } from './levels'
 
@@ -33,7 +32,6 @@ const pending = atom({ plugin: 'headroom', key: 'pending' } as const, null)
 const armedFor = atom({ plugin: 'headroom', key: 'armedFor' } as const, null as Armed | null, { shape: 'armed-2' })
 const grant = atom({ plugin: 'headroom', key: 'grant' } as const, 'pending' as Grant, { shape: 'grant-2' })
 const reading = atom({ plugin: 'headroom', key: 'reading' } as const, null as Reading | null)
-const forecast = atom({ plugin: 'headroom', key: 'forecast' } as const, {} as Forecasts)
 const details = atom({ plugin: 'headroom', key: 'details' } as const, false)
 const samples = atom({ plugin: 'headroom', key: 'samples' } as const, {} as Samples)
 const trail = atom({ plugin: 'headroom', key: 'trail' } as const, [] as number[])
@@ -62,15 +60,16 @@ const loud = (active: Active, readings: Readings): string =>
     .map(hit => line(hit, outOf(hit, readings)))
     .join('\n')
 
-const STORE_KEY = 'forecast'
 const SAMPLES_KEY = 'samples'
 const KEPT_KEY = 'burst'
 
 let saved = ''
 
+const history: BandInput['history'] = {}
+
 const bandOf = async ($: EngineInterface, config: Ladders, last: Reading | null): Promise<BandInput> => ({
   reading: last,
-  stored: await read($, forecast),
+  history,
   samples: await read($, samples),
   trail: await read($, trail),
   latches: await read($, latches),
@@ -85,9 +84,6 @@ const readingOf = (usage: Pick<SessionUsage, 'context' | 'rateLimits'>): Reading
   context: usage.context.percent,
   rateLimits: [...usage.rateLimits],
 })
-
-const isForecasts = (value: unknown): value is Forecasts =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(isForecast)
 
 const loadStored = async <T,>(
   $: EngineInterface,
@@ -207,50 +203,7 @@ const measureNow = async (
 ): Promise<{ active: Active; lit: Latches }> => {
   const now = await $.clock.now()
   const previous = await read($, held)
-  const active: Active = {
-    context: contextHit(e.context.percent, config.context, previous, config.tuning),
-    pace: paceHit(e.rateLimits, now, config.pace, previous, config.tuning),
-  }
-  const standing: Held = Object.fromEntries([
-    ...(active.context === null ? [] : [['context', active.context.level.name]]),
-    ...e.rateLimits.flatMap(limit => {
-      const hit = windowHit(limit, now, config.pace, previous, config.tuning)
-
-      return hit === null ? [] : [[limit.kind, hit.level.name]]
-    }),
-  ])
-
-  await update($, held, () => standing)
-  const state = await current($)
-  const before = state.active
-
-  state.active = active
-  const hot = e.rateLimits.find(limit => limit.kind === 'five_hour')
-  const hotReset = hot?.resetsAt === undefined ? NaN : Date.parse(hot.resetsAt)
-
-  if (
-    config.wakeAt > 0 &&
-    hot?.resetsAt !== undefined &&
-    hotReset > now &&
-    hot.percentUsed >= config.wakeAt &&
-    !isSameAs(await read($, armedFor), hot.resetsAt, config)
-  ) {
-    await arm($, config, hot.resetsAt, hot.percentUsed)
-  }
-
-  const kept = await read($, forecast)
-  const stepped: Forecasts = Object.fromEntries(
-    e.rateLimits.flatMap(limit => {
-      const moved = step(kept[limit.kind], limit, now, config.tuning)
-
-      return moved === undefined ? [] : [[limit.kind, moved]]
-    }),
-  )
-  const stored = { ...kept, ...stepped }
-
-  await update($, forecast, () => stored)
-  await update($, reading, () => readingOf(e))
-
+  const last = await read($, reading)
   const keptSamples = await read($, samples)
   const recorded: Samples = Object.fromEntries(
     e.rateLimits.flatMap(limit => {
@@ -297,14 +250,48 @@ const measureNow = async (
 
   await update($, latches, () => lit)
 
-  const moved = Object.entries(stepped).some(
-    ([kind, one]) => kept[kind]?.used !== one?.used || kept[kind]?.resetsAt !== one?.resetsAt,
-  )
+  const readings = readingsOf({ ...(await bandOf($, config, readingOf(e))), now })
+  const active: Active = {
+    context: contextHit(e.context.percent, config.context, previous, config.tuning),
+    pace: paceHit(
+      readings.windows.map(one => ({ limit: one.limit, pace: one.pace?.value ?? null })),
+      config.pace,
+      previous,
+      config.tuning,
+    ),
+  }
+  const standing: Held = Object.fromEntries([
+    ...(active.context === null ? [] : [['context', active.context.level.name]]),
+    ...readings.windows.flatMap(one => (one.pace === null || one.pace.level === 'ok' ? [] : [[one.limit.kind, one.pace.level]])),
+  ])
+
+  await update($, held, () => standing)
+  const state = await current($)
+  const before = state.active
+
+  state.active = active
+  const hot = e.rateLimits.find(limit => limit.kind === 'five_hour')
+  const hotReset = hot?.resetsAt === undefined ? NaN : Date.parse(hot.resetsAt)
+
+  if (
+    config.wakeAt > 0 &&
+    hot?.resetsAt !== undefined &&
+    hotReset > now &&
+    hot.percentUsed >= config.wakeAt &&
+    !isSameAs(await read($, armedFor), hot.resetsAt, config)
+  ) {
+    await arm($, config, hot.resetsAt, hot.percentUsed)
+  }
+
+  await update($, reading, () => readingOf(e))
+
+  const moved = e.rateLimits.some(limit => {
+    const was = last?.rateLimits.find(one => one.kind === limit.kind)
+
+    return was?.percentUsed !== limit.percentUsed || was.resetsAt !== limit.resetsAt
+  })
 
   if (moved) {
-    await $.store.set(STORE_KEY, stored).catch((error: unknown) => {
-      $.ui.log(`headroom: the forecast could not be stored: ${String(error)}`, { to: 'debug' })
-    })
     await $.store.set(SAMPLES_KEY, await read($, samples)).catch((error: unknown) => {
       $.ui.log(`headroom: the burst samples could not be stored: ${String(error)}`, { to: 'debug' })
     })
@@ -320,7 +307,7 @@ const measureNow = async (
 
   if (!sameLevels(before, active)) {
     if (atLeast(effective(active), 'alert')) {
-      const text = loud(active, readingsOf({ ...(await bandOf($, config, readingOf(e))), now }))
+      const text = loud(active, readings)
       await update($, pending, () => text)
     } else if (atLeast(effective(before), 'alert')) {
       await update($, pending, () => null)
@@ -707,10 +694,6 @@ export const register: Register = (on, options) => {
   let asking: { epoch: number; answer: Promise<Grant | null> } | null = null
 
   on('session.start', async ($, e, next) => {
-    const stored = (await loadStored($, STORE_KEY, isForecasts, 'forecast', 'is')) ?? {}
-
-    await update($, forecast, () => stored)
-
     const kept = (await loadStored($, SAMPLES_KEY, isSamples, 'burst samples', 'are')) ?? {}
 
     await update($, samples, () => kept)
