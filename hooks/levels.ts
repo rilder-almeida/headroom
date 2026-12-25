@@ -1,14 +1,24 @@
 import type { Action, Active, Held, Hit, Level, LevelName, Tuning } from '../types'
+import type { Projection } from './forecast'
 
 /** One rate-limit window as the engine reports it. */
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
 const HOUR = 3_600_000
 
-const WINDOWS: Record<string, { length: number; label: '5h' | '7d' }> = {
+/** A rate-limit window kind headroom knows. */
+export type Kind = 'five_hour' | 'seven_day'
+
+const WINDOWS: Record<Kind, { length: number; label: '5h' | '7d' }> = {
   five_hour: { length: 5 * HOUR, label: '5h' },
   seven_day: { length: 168 * HOUR, label: '7d' },
 }
+
+/** Whether a name is a window kind headroom knows. */
+export const isKind = (kind: string): kind is Kind => Object.keys(WINDOWS).includes(kind)
+
+/** Every window kind headroom knows, in the order the windows are listed. */
+export const KINDS: readonly Kind[] = Object.keys(WINDOWS).filter(isKind)
 
 const SEVERITY: readonly Action[] = ['none', 'alert', 'ask', 'block']
 
@@ -25,15 +35,11 @@ const ADVICE: Record<Hit['ladder'], Partial<Record<LevelName, string>>> = {
   },
 }
 
-/** The length and short label of a rate-limit window kind headroom knows. */
-export const windowOf = (kind: string): { length: number; label: '5h' | '7d' } | undefined =>
-  WINDOWS[kind]
+/** The length and short label of a rate-limit window kind. */
+export const windowOf = (kind: Kind): { length: number; label: '5h' | '7d' } => WINDOWS[kind]
 
 const highest = (value: number, ladder: readonly Level[]): Level | undefined =>
   ladder.filter(level => level.at <= value).at(-1)
-
-const marginOf = (key: string, tuning: Tuning): number =>
-  key === 'context' || key === 'five_hour' || key === 'seven_day' ? tuning.margin[key] : 0
 
 /** The level a value stands at: the highest it reaches, or a higher level it held before while it sits within the margin below it. */
 export const settle = (value: number, ladder: readonly Level[], held: LevelName | undefined, margin: number): Level | undefined => {
@@ -54,57 +60,70 @@ export const contextHit = (
     return null
   }
 
-  const level = settle(percent, ladder, held.context, marginOf('context', tuning))
+  const level = settle(percent, ladder, held.context, tuning.margin.context)
 
   return level === undefined ? null : { ladder: 'context', level, value: percent }
 }
 
-/** How much faster than an even spread to its reset a window is spent, in percent, once the warm-up share of the window has passed. */
+/** The length of a window, the time left to its reset and the time elapsed since it began, or null for an unknown kind, an unreadable reset, a reset already passed or a reset farther than the window. A timing it gives has `0 < left <= length` and `0 <= elapsed < length`. */
+export const timingOf = (limit: Limit, now: number): { length: number; left: number; elapsed: number } | null => {
+  const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+
+  if (!isKind(limit.kind) || Number.isNaN(reset)) {
+    return null
+  }
+
+  const { length } = windowOf(limit.kind)
+  const left = reset - now
+
+  return left <= 0 || left > length ? null : { length, left, elapsed: length - left }
+}
+
+/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, warm-up included, otherwise null inside the warm-up share of the window or without a projection. */
 export const paceOf = (
   limit: Limit,
   now: number,
+  projection: Projection | null,
   warmup: number,
-): { value: number; window: '5h' | '7d' } | null => {
-  const window = windowOf(limit.kind)
-  const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+  full: number,
+): number | null => {
+  const timing = timingOf(limit, now)
 
-  if (window === undefined || Number.isNaN(reset)) {
+  if (timing === null) {
     return null
   }
 
-  const left = reset - now
-  const elapsed = window.length - left
+  if (limit.percentUsed >= 100) {
+    return full
+  }
 
-  if (left <= 0 || left > window.length || elapsed < window.length * warmup) {
+  if (timing.elapsed < timing.length * warmup || projection === null) {
     return null
   }
 
-  return {
-    value: Math.round((limit.percentUsed * window.length) / elapsed) - 100,
-    window: window.label,
-  }
+  return Math.round((100 * (projection.atReset - limit.percentUsed)) / (100 - limit.percentUsed)) - 100
 }
 
 /** The pace level one window stands at, the margin holding its last level, or null. */
-export const windowHit = (limit: Limit, now: number, ladder: readonly Level[], held: Held, tuning: Tuning): Hit | null => {
-  const pace = paceOf(limit, now, tuning.warmup)
-  const level = pace === null ? undefined : settle(pace.value, ladder, held[limit.kind], marginOf(limit.kind, tuning))
+export const windowHit = (limit: Limit, pace: number | null, ladder: readonly Level[], held: Held, tuning: Tuning): Hit | null => {
+  if (!isKind(limit.kind) || pace === null) {
+    return null
+  }
 
-  return pace === null || level === undefined
-    ? null
-    : { ladder: 'pace', level, value: pace.value, window: pace.window }
+  const level = settle(pace, ladder, held[limit.kind], tuning.margin[limit.kind])
+
+  return level === undefined ? null : { ladder: 'pace', level, value: pace, window: windowOf(limit.kind).label }
 }
 
 /** The highest pace level any window reaches, ties going to the larger value. */
 export const paceHit = (
-  limits: readonly Limit[],
-  now: number,
+  paces: readonly { limit: Limit; pace: number | null }[],
   ladder: readonly Level[],
   held: Held,
   tuning: Tuning,
 ): Hit | null =>
-  limits
-    .map(limit => windowHit(limit, now, ladder, held, tuning))
+  paces
+    .map(one => windowHit(one.limit, one.pace, ladder, held, tuning))
     .reduce<Hit | null>(
       (worst, hit) =>
         hit !== null &&

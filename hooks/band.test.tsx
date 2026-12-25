@@ -17,7 +17,7 @@ const WEST = () => 180
 
 const input = (context: number | undefined, rateLimits: Reading['rateLimits']): BandInput => ({
   reading: { context, rateLimits },
-  stored: {},
+  history: {},
   samples: {},
   trail: [],
   latches: {},
@@ -27,6 +27,8 @@ const input = (context: number | undefined, rateLimits: Reading['rateLimits']): 
   now: NOW,
   offset: ZERO,
 })
+
+const STEADY = [17, 17, 17, 17].map(final => ({ resetsAt: at(-HOUR), final }))
 
 const CALM = input(31, [
   { kind: 'five_hour', percentUsed: 46, resetsAt: at(2.5 * HOUR) },
@@ -42,7 +44,7 @@ const FIRE = '\u{F0238}'
 const BURST: BandInput = {
   ...WARM,
   trail: [41, 52],
-  latches: { context: { isOn: true, belowSince: null, told: null }, five_hour: { isOn: true, belowSince: null, told: null } },
+  latches: { context: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null }, five_hour: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } },
   samples: {
     five_hour: {
       resetsAt: at(137 * MIN),
@@ -60,20 +62,20 @@ describe('compact', () => {
       {
         name: '[Success] When: a calm session ; Should: draw every mark in the ok color',
         band: CALM,
-        expected: '●○○○  │  5h ▼8%   7d ▲4% ⧗ 3d5h',
+        expected: '●○○○  │  5h ▼15%   7d ▲8% ⧗ 3d5h',
         colors: ['inactive', 'inactive', 'inactive'],
       },
       {
-        name: '[Success] When: the context and 7d are warm ; Should: color those marks warning',
+        name: '[Success] When: the context and 5h are warm and 7d is hot ; Should: color those marks warning and claude',
         band: WARM,
-        expected: '●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h',
-        colors: ['warning', 'inactive', 'warning'],
+        expected: '●●○○  │  5h ▲31% ⧗ 1h44   7d ▲70% ⧗ 2d19h',
+        colors: ['warning', 'warning', 'claude'],
       },
       {
-        name: '[Success] When: the context is full and 5h is hot ; Should: color the marks error and claude',
+        name: '[Success] When: the context is full and 5h is over ; Should: color the marks error',
         band: TIGHT,
-        expected: '●●●●  │  5h ▲62% ⧗ 35m',
-        colors: ['error', 'claude'],
+        expected: '●●●●  │  5h ▲326% ⧗ 35m',
+        colors: ['error', 'error'],
       },
       {
         name: '[Success] When: there is no subscription ; Should: draw the context marks only',
@@ -84,13 +86,19 @@ describe('compact', () => {
       {
         name: '[Success] When: a window kind is unknown ; Should: leave it out of the row',
         band: input(52, [{ kind: 'spend_limit', percentUsed: 30, resetsAt: at(HOUR) }, FIVE]),
-        expected: '●●○○  │  5h ▲12% ⧗ 1h44',
-        colors: ['warning', 'inactive'],
+        expected: '●●○○  │  5h ▲31% ⧗ 1h44',
+        colors: ['warning', 'warning'],
       },
       {
         name: '[Success] When: a window is young ; Should: draw n/a for its pace',
         band: input(52, [{ kind: 'five_hour', percentUsed: 3, resetsAt: at(4.8 * HOUR) }]),
         expected: '●●○○  │  5h n/a',
+        colors: ['warning'],
+      },
+      {
+        name: '[Success] When: a window is young and has history ; Should: draw n/a for its pace and its run-out time',
+        band: { ...input(52, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(4.6 * HOUR) }]), history: { five_hour: STEADY } },
+        expected: '●●○○  │  5h n/a ⧗ 3h47',
         colors: ['warning'],
       },
     ] satisfies { name: string; band: BandInput; expected: string; colors: string[] }[]) {
@@ -110,6 +118,13 @@ describe('compact', () => {
     expect(compact(WARM).filter(span => span.text.includes('⧗')).map(span => span.color)).toEqual([undefined, undefined])
   })
 
+  test('[Success] When: a young window has history ; Should: draw the run-out time with no color and no pace arrow', () => {
+    const spans = compact({ ...input(52, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(4.6 * HOUR) }]), history: { five_hour: STEADY } })
+
+    expect(spans.filter(span => span.text.includes('⧗')).map(span => span.color)).toEqual([undefined])
+    expect(plain(spans)).not.toMatch(/[▲▼]/)
+  })
+
   test('[Success] When: there is no reading yet ; Should: draw four empty marks', () => {
     expect(plain(compact({ ...SOLO, reading: null }))).toBe('○○○○')
   })
@@ -124,8 +139,8 @@ describe('full', () => {
         expected: [
           'context                   │            5h               7d',
           'now    52%                │ now        61%              44%',
-          'level  warm <65%          │ pace       +12%             +39%',
-          '                          │ level      ok <20%          warm <50%',
+          'level  warm <65%          │ pace       +31%             +70%',
+          '                          │ level      warm <50%        hot <100%',
           '                          │ out        1h44             2d 19h',
         ],
       },
@@ -170,7 +185,7 @@ describe('full', () => {
   test('[Success] When: a burst is on ; Should: mark the cells that burst', () => {
     expect(full(BURST).map(plain).slice(1, 3)).toEqual([
       `now    52% ${FIRE}              │ now        61%              44%`,
-      `level  warm <65%          │ pace       +12% ${FIRE}           +39%`,
+      `level  warm <65%          │ pace       +269% ${FIRE}          +70%`,
     ])
   })
 
@@ -191,17 +206,17 @@ describe('burst in the compact row', () => {
       },
       {
         name: '[Success] When: the 5h latch is on ; Should: end the row with the burst symbol in error',
-        band: { ...BURST, latches: { five_hour: { isOn: true, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } } },
         expected: FIRE,
       },
       {
         name: '[Success] When: the context latch is on ; Should: end the row with the burst symbol in error',
-        band: { ...BURST, latches: { context: { isOn: true, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { context: { isOn: true, belowSince: null, litAt: NOW - 5 * MIN, told: null } } },
         expected: FIRE,
       },
       {
         name: '[Success] When: a burst has gone out ; Should: draw no burst symbol',
-        band: { ...BURST, latches: { context: { isOn: false, belowSince: null, told: null } } },
+        band: { ...BURST, latches: { context: { isOn: false, belowSince: null, litAt: null, told: null } } },
         expected: undefined,
       },
       {
@@ -230,7 +245,7 @@ const implementer = (id: string, label: string, left: number, extra: Partial<Imp
   ...extra,
 })
 
-const CALM_ROW = '●○○○  │  5h ▼8%   7d ▲4% ⧗ 3d5h'
+const CALM_ROW = '●○○○  │  5h ▼15%   7d ▲8% ⧗ 3d5h'
 
 describe('the resume segment in the compact row', () => {
   test('[Success] When: implementers are recorded ; Should: draw the resume segment of the newest warm idle one', () => {
@@ -304,7 +319,7 @@ describe('the resume segment in the compact row', () => {
       {
         name: '[Success] When: a burst is on ; Should: put the segment before the burst symbol',
         band: { ...BURST, implementers: { a: implementer('a', 'fix-r3', 192_000) } },
-        expected: `●●○○  │  5h ▲12% ⧗ 1h44   7d ▲39% ⧗ 2d19h   ⟲ <4m   ${FIRE}`,
+        expected: `●●○○  │  5h ▲269% ⧗ 37m   7d ▲70% ⧗ 2d19h   ⟲ <4m   ${FIRE}`,
         color: 'inactive',
       },
     ] satisfies { name: string; band: BandInput; expected: string; color: Color | undefined }[]) {
@@ -319,8 +334,8 @@ describe('the resume segment in the compact row', () => {
 const WARM_FULL = [
   'context                   │            5h               7d',
   'now    52%                │ now        61%              44%',
-  'level  warm <65%          │ pace       +12%             +39%',
-  '                          │ level      ok <20%          warm <50%',
+  'level  warm <65%          │ pace       +31%             +70%',
+  '                          │ level      warm <50%        hot <100%',
   '                          │ out        1h44             2d 19h',
 ]
 
@@ -388,6 +403,18 @@ describe('the implementers block in the full view', () => {
 const LOOKBACK = ladders({}).tuning.lookback
 const HOT = { kind: 'five_hour', percentUsed: 81, resetsAt: at(2.5 * HOUR) }
 const FIVE = { kind: 'five_hour', percentUsed: 61, resetsAt: at(137 * MIN) }
+const CASE_1 = { kind: 'five_hour', percentUsed: 50, resetsAt: at(2 * HOUR) }
+const CASE_3 = { kind: 'five_hour', percentUsed: 20, resetsAt: at(3 * HOUR) }
+const YOUNG = { kind: 'five_hour', percentUsed: 30, resetsAt: at(4.6 * HOUR) }
+const BURST_45: BandInput['samples'] = {
+  five_hour: {
+    resetsAt: CASE_3.resetsAt,
+    samples: [
+      { at: NOW - 20 * MIN, used: 5 },
+      { at: NOW, used: 20 },
+    ],
+  },
+}
 
 describe('readingsOf', () => {
   test('[Success] When: the band reads its input ; Should: build one reading per window and the context', () => {
@@ -405,7 +432,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 31, level: 'warm', range: '<50%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: false,
               burst: null,
@@ -413,6 +441,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+        atResets: [112.27],
       },
       {
         name: '[Success] When: the window kind is unknown ; Should: mark it unknown with its kind as label',
@@ -427,6 +456,7 @@ describe('readingsOf', () => {
               label: 'spend_limit',
               isKnown: false,
               isReset: false,
+              projection: null,
               pace: null,
               out: null,
               isBurst: false,
@@ -435,6 +465,31 @@ describe('readingsOf', () => {
           ],
         },
         outs: [null],
+        atResets: [null],
+      },
+      {
+        name: '[Success] When: an unknown window kind is at 100% used ; Should: give no run-out',
+        band: input(10, [{ kind: 'spend_limit', percentUsed: 100, resetsAt: at(HOUR) }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { kind: 'spend_limit', percentUsed: 100, resetsAt: at(HOUR) },
+              label: 'spend_limit',
+              isKnown: false,
+              isReset: false,
+              projection: null,
+              pace: null,
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
       },
       {
         name: '[Success] When: the reset is past ; Should: mark it reset',
@@ -449,6 +504,7 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: true,
+              projection: null,
               pace: null,
               out: null,
               isBurst: false,
@@ -457,6 +513,31 @@ describe('readingsOf', () => {
           ],
         },
         outs: [null],
+        atResets: [null],
+      },
+      {
+        name: '[Success] When: the reset is past and the window is at 100% used ; Should: give no pace and no run-out',
+        band: input(10, [{ kind: 'five_hour', percentUsed: 100, resetsAt: at(-MIN) }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 100, resetsAt: at(-MIN) },
+              label: '5h',
+              isKnown: true,
+              isReset: true,
+              projection: null,
+              pace: null,
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
       },
       {
         name: '[Success] When: the reset is this very instant ; Should: mark it reset',
@@ -471,6 +552,7 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: true,
+              projection: null,
               pace: null,
               out: null,
               isBurst: false,
@@ -479,6 +561,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: [null],
+        atResets: [null],
       },
       {
         name: '[Success] When: no resetsAt ; Should: give no reset and no pace',
@@ -493,6 +576,7 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
+              projection: null,
               pace: null,
               out: null,
               isBurst: false,
@@ -501,6 +585,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: [null],
+        atResets: [null],
       },
       {
         name: '[Success] When: the 5h latch is on with no samples ; Should: mark the window in burst with no rate',
@@ -515,7 +600,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 31, level: 'warm', range: '<50%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: true,
               burst: null,
@@ -523,6 +609,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+        atResets: [112.27],
       },
       {
         name: '[Success] When: the context latch is on with a one-figure trail ; Should: give no rise',
@@ -537,7 +624,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 31, level: 'warm', range: '<50%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: true,
               burst: null,
@@ -545,6 +633,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+        atResets: [112.27],
       },
       {
         name: '[Success] When: the offset is west of UTC ; Should: carry that offset',
@@ -559,7 +648,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 31, level: 'warm', range: '<50%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: false,
               burst: null,
@@ -567,6 +657,7 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+        atResets: [112.27],
       },
       {
         name: '[Success] When: the latches are on with samples and a trail ; Should: give the burst rate and the context rise',
@@ -581,14 +672,16 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 269, level: 'over', range: '>100%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: true,
               burst: { rate: 21 / (20 * MIN), lookback: LOOKBACK.five_hour },
             },
           ],
         },
-        outs: ['1h44'],
+        outs: ['37m'],
+        atResets: [204.85],
       },
       {
         name: '[Success] When: the latches are off with samples and a trail ; Should: give no burst rate and no context rise',
@@ -603,7 +696,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 12, level: 'ok', range: '<20%', reset: NOW + 137 * MIN },
+              projection: expect.any(Object),
+              pace: { value: 31, level: 'warm', range: '<50%', reset: NOW + 137 * MIN },
               out: expect.any(Number),
               isBurst: false,
               burst: null,
@@ -611,9 +705,10 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['1h44'],
+        atResets: [112.27],
       },
       {
-        name: '[Success] When: no stored forecast ; Should: give the run-out 35m from now',
+        name: '[Success] When: no history ; Should: project from the window own average and give the run-out 35m from now',
         band: input(10, [HOT]),
         expected: {
           now: NOW,
@@ -625,7 +720,8 @@ describe('readingsOf', () => {
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 62, level: 'hot', range: '<100%', reset: NOW + 2.5 * HOUR },
+              projection: expect.any(Object),
+              pace: { value: 326, level: 'over', range: '>100%', reset: NOW + 2.5 * HOUR },
               out: expect.any(Number),
               isBurst: false,
               burst: null,
@@ -633,21 +729,23 @@ describe('readingsOf', () => {
           ],
         },
         outs: ['35m'],
+        atResets: [162],
       },
       {
-        name: '[Success] When: a slow stored rate ; Should: last to the reset',
-        band: { ...input(10, [HOT]), stored: { five_hour: { at: NOW - MIN, used: 81, resetsAt: HOT.resetsAt, rate: 1 / HOUR } } },
+        name: '[Success] When: the first worked case has history ; Should: give pace -51 and a window that lasts to its reset',
+        band: { ...input(10, [CASE_1]), history: { five_hour: STEADY } },
         expected: {
           now: NOW,
           offset: ZERO,
           context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
           windows: [
             {
-              limit: HOT,
+              limit: CASE_1,
               label: '5h',
               isKnown: true,
               isReset: false,
-              pace: { value: 62, level: 'hot', range: '<100%', reset: NOW + 2.5 * HOUR },
+              projection: expect.any(Object),
+              pace: { value: -51, level: 'ok', range: '<20%', reset: NOW + 2 * HOUR },
               out: null,
               isBurst: false,
               burst: null,
@@ -655,18 +753,144 @@ describe('readingsOf', () => {
           ],
         },
         outs: [null],
+        atResets: [74.49],
+      },
+      {
+        name: '[Success] When: the third worked case has history and a lit 5h burst at 45% per hour ; Should: give pace +69 hot and a run-out in 1h46',
+        band: { ...input(10, [CASE_3]), history: { five_hour: STEADY }, latches: BURST.latches, samples: BURST_45 },
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: true, rise: null },
+          windows: [
+            {
+              limit: CASE_3,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: expect.any(Object),
+              pace: { value: 69, level: 'hot', range: '<100%', reset: NOW + 3 * HOUR },
+              out: expect.any(Number),
+              isBurst: true,
+              burst: { rate: 15 / (20 * MIN), lookback: LOOKBACK.five_hour },
+            },
+          ],
+        },
+        outs: ['1h46'],
+        atResets: [155],
+      },
+      {
+        name: '[Success] When: a young window has history ; Should: give no pace and a run-out time',
+        band: { ...input(10, [YOUNG]), history: { five_hour: STEADY } },
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: YOUNG,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: expect.any(Object),
+              pace: null,
+              out: expect.any(Number),
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: ['3h47'],
+        atResets: [114.98],
+      },
+      {
+        name: '[Success] When: a young window has no history ; Should: give no pace and no run-out',
+        band: input(10, [YOUNG]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: YOUNG,
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: null,
+              pace: null,
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
+      },
+      {
+        name: '[Success] When: a young window with no history is at 100% used ; Should: give pace 100, the over level and a run-out of now',
+        band: input(10, [{ ...YOUNG, percentUsed: 100 }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { ...YOUNG, percentUsed: 100 },
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: null,
+              pace: { value: 100, level: 'over', range: '>100%', reset: NOW + 4.6 * HOUR },
+              out: 0,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: ['0m'],
+        atResets: [null],
+      },
+      {
+        name: '[Success] When: a window is at 100% used and pace_over_at is 150 ; Should: give pace 150 and the over level',
+        band: { ...input(10, [{ kind: 'five_hour', percentUsed: 100, resetsAt: at(2.5 * HOUR) }]), config: ladders({ pace_over_at: 150 }) },
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 100, resetsAt: at(2.5 * HOUR) },
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: expect.any(Object),
+              pace: { value: 150, level: 'over', range: '>150%', reset: NOW + 2.5 * HOUR },
+              out: expect.any(Number),
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: ['0m'],
+        atResets: [200],
       },
       {
         name: '[Success] When: no context figure ; Should: give stage -1, no range and no burst even with the context latch on',
         band: { ...input(undefined, []), latches: BURST.latches },
         expected: { now: NOW, offset: ZERO, context: { figure: null, isBurst: false, rise: null }, windows: [] },
         outs: [],
+        atResets: [],
       },
-    ] satisfies { name: string; band: BandInput; expected: object; outs: (string | null)[] }[]) {
+    ] satisfies { name: string; band: BandInput; expected: object; outs: (string | null)[]; atResets: (number | null)[] }[]) {
       const readings = readingsOf(row.band)
 
       expect(readings, row.name).toEqual(row.expected)
       expect(readings.windows.map(one => (one.out === null ? null : duration(one.out))), row.name).toEqual(row.outs)
+      expect(
+        readings.windows.map(one => (one.projection === null ? null : Math.round(one.projection.atReset * 100) / 100)),
+        row.name,
+      ).toEqual(row.atResets)
     }
   })
 })

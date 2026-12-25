@@ -103,9 +103,9 @@ headroom watches two numbers for the session. It also watches the subagents that
 
 Context fill is the part of the context window that the conversation uses. When it is high, the model has less room for new work, and a fresh session is cheaper.
 
-Pace compares your spend with an even spread until the window resets. A pace of 0% means that you finish the window exactly at its reset. A pace of +50% means that at this speed, the window runs out before its reset. headroom reads the 5-hour window and the 7-day window. For the actions, the worse of the two counts.
+Pace compares the projected spend until the reset with what is left of the window. A pace of 0% means that you finish the window exactly at its reset. A pace of +50% means that at this speed, the window runs out before its reset. headroom reads the 5-hour window and the 7-day window. For the actions, the worse of the two counts.
 
-Pace counts only after the first 10% of a window (`pace_warmup_percent`), because a young window has too few readings to tell a speed. Without a Claude subscription, there are no rate-limit windows, so only context fill applies.
+Pace counts only after the first 10% of a window (`pace_warmup_percent`), because a young window has too few readings to tell a speed. With a history of past windows, the run-out time shows from the start of a window. A window at 100% is `over` from its start. Without a Claude subscription, there are no rate-limit windows, so only context fill applies.
 
 ## A session, step by step
 
@@ -204,6 +204,8 @@ A pace that sits on a threshold moves a little at each reading: spend pushes it 
 
 A margin stops this. A level starts at its threshold, but it ends only when the value falls the margin below that threshold. With the default 5-hour margin of 10 points, the 5-hour `warm` level starts at +20% and ends below +10%. While a level holds this way, the band can show `warm` next to a pace under +20%.
 
+Each pace margin must be below `pace_warm_at`. If it is not, headroom does not load and names the field.
+
 | Key | Default | Applies to |
 |---|---|---|
 | `pace_5h_margin` | 10 points | The 5-hour pace. It moves fast, so it gets a wide margin. |
@@ -212,14 +214,14 @@ A margin stops this. A level starts at its threshold, but it ends only when the 
 
 ## Bursts
 
-A burst is a sudden spike: spend or context fill that grows fast right now, while the averages still look calm. The pace cannot show it, because the pace averages the spend since the window started.
+A burst is a sudden spike: spend or context fill that grows fast right now, while the averages still look calm. The pace reacts slowly to it, because the projection blends the whole window with past windows. While a usage burst is lit, the projection uses the burst's rate when it is higher.
 
 headroom watches three bursts:
 
 | Burst | It lights when | It goes out when |
 |---|---|---|
-| 5-hour usage | The spend of the last 20 minutes reaches 3 times the sustainable rate (the rate that empties the window exactly at its reset, 20% per hour). | The spend stays under 2 times the sustainable rate for 5 minutes. |
-| 7-day usage | The same rule over the last 3 hours. | The spend stays under 2 times the sustainable rate for 45 minutes. |
+| 5-hour usage | The spend of the last 20 minutes reaches 2 times the sustainable rate (the rate that empties the window exactly at its reset, 20% per hour). | The spend stays under 1.3 times the sustainable rate for 5 minutes. |
+| 7-day usage | The spend of the last 3 hours reaches 3 times the sustainable rate. | The spend stays under 2 times the sustainable rate for 45 minutes. |
 | Context | The context fill rises 10 points over the last 5 tool calls. | The rise stays under 5 points for 2 tool calls. |
 
 A burst goes out after a short wait below its release bound, so a short dip inside a spike does not turn it off and on again. The wait is a quarter of the lookback.
@@ -310,16 +312,16 @@ Then set `FiraCode Nerd Font` as the font of your terminal. If you cannot change
 
 ## The run-out forecast
 
-The `out` time answers one question: when does the window run out at the current speed?
+The `out` time answers one question: when does the window run out at the current speed? The pace, the level and the `out` time all come from one number, the projected use at the reset.
 
-A plain average since the window started reacts slowly. If you speed up in the last hour, the average hides it. headroom uses the recent speed instead, and gives older readings less and less weight:
+headroom projects the use with a rate that blends two parts:
 
-1. At each reading, headroom measures the speed since the last reading.
-2. It mixes that speed with the speed it had before. Recent readings count more.
-3. A reading counts half after one hour in the 5-hour window, and after 24 hours in the 7-day window (`forecast_5h_half_life_minutes`, `forecast_7d_half_life_hours`). A shorter half-life follows recent spend faster, and jumps more.
-4. It divides what is left of the window by that speed.
+1. The window so far: the share used, over the time since the window started.
+2. The history: the median rate of the last 4 completed windows of the same kind, from the [shared state file](#the-shared-state-file). Without a history, headroom uses the window's own average.
 
-When a window resets, the forecast starts again from the average of the new window. This method is exponential smoothing, the trend part of Holt's method.
+The history counts as much as 30% of a window of spend. Early in a window, the history weighs most. As the window goes on, its own spend takes over. In numbers, the rate is `(used + b × history rate) / (elapsed + b)`, with `b` equal to 30% of the window length. The projected use is `used + rate × time left`.
+
+While a usage burst is lit, headroom uses the burst's rate when it is higher than the blend. The `out` time is when the projection reaches 100%. headroom shows it only when it comes before the reset.
 
 ## The `/headroom` command
 
@@ -353,7 +355,8 @@ It never writes on every tool call.
 - A field with no value is `null`, never absent, so a reader needs no default.
 - `version` changes only on a breaking change. A new field keeps the version, and a reader ignores the fields it does not know.
 - Only the windows headroom knows appear: `five_hour` and `seven_day`.
-- Each window holds `null` in `atReset`, `rate`, `pace`, `level`, `outAt` and `burst`.
+- During the first 10% of a window, each window holds `null` in `pace` and `level`. Without a history, it also holds `null` in `atReset`, `rate` and `outAt` then. A window at 100% is the exception: from the start of the window, it holds `pace` at the `pace_over_at` threshold, `level` `over` and `outAt` at the time of the reading.
+- `atReset`, `rate`, `pace`, `level` and `outAt` hold at the time in `updatedAt`. A session writes them again only in the cases above, so they age between writes.
 - Each session holds `null` in `context.fresh` and in every `cache` field.
 
 ### Top level
@@ -378,7 +381,7 @@ It never writes on every tool call.
 | `pace` | integer | the pace in percent, from `P` |
 | `level` | string | `ok`, `warm`, `hot` or `over` |
 | `outAt` | time or null | when the projection reaches 100, if before the reset |
-| `burst` | object or null | while lit: `{ "rate": <rate>, "since": <time> }` |
+| `burst` | object or null | while lit and its rate is known: `{ "rate": <rate>, "since": <time> }` |
 
 ### `sessions.<id>`
 
@@ -432,21 +435,21 @@ Open `/config` and find the headroom rows. Each level has two fields:
 
 The thresholds of one number must go up from level to level. If they do not, headroom does not load and names the fields.
 
-The other fields tune the bursts, the margins, the forecast, the reset timer and the subagent note:
+The other fields tune the bursts, the margins, the reset timer and the subagent note:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `burst_factor` | 3 | How many times the sustainable rate lights a usage burst. |
-| `burst_release_factor` | 2 | Below how many times the sustainable rate a usage burst starts to go out. Above 0, and not above `burst_factor`. |
+| `burst_5h_factor` | 2 | How many times the sustainable rate lights the 5-hour usage burst. At least 1. |
+| `burst_7d_factor` | 3 | How many times the sustainable rate lights the 7-day usage burst. At least 1. |
+| `burst_5h_release_factor` | 1.3 | Below how many times the sustainable rate the 5-hour usage burst starts to go out. Above 0, and not above `burst_5h_factor`. |
+| `burst_7d_release_factor` | 2 | Below how many times the sustainable rate the 7-day usage burst starts to go out. Above 0, and not above `burst_7d_factor`. |
 | `burst_5h_minutes` | 20 | The lookback of the 5-hour burst. |
 | `burst_7d_hours` | 3 | The lookback of the 7-day burst. |
 | `burst_context_calls` | 5 | The tool calls the context burst looks back over. A whole number. |
 | `burst_context_points` | 10 | The rise that lights the context burst. |
 | `burst_context_release_points` | 5 | Below which rise the context burst starts to go out. Not above `burst_context_points`. |
 | `burst_symbol` | `󰈸` | The burst symbol. See [its font](#the-burst-symbol-and-its-font). |
-| `pace_5h_margin`, `pace_7d_margin`, `context_margin` | 10, 5, 0 | The [margins](#margins), in points. |
-| `forecast_5h_half_life_minutes` | 60 | The half-life of the 5-hour forecast. |
-| `forecast_7d_half_life_hours` | 24 | The half-life of the 7-day forecast. |
+| `pace_5h_margin`, `pace_7d_margin`, `context_margin` | 10, 5, 0 | The [margins](#margins), in points. Each pace margin is below `pace_warm_at`. |
 | `pace_warmup_percent` | 10 | The start of a window, in percent, with no pace. Below 100. |
 | `reset_jitter_minutes` | 5 | How far apart two reset times can be and still name the same window. |
 | `wake_delay_seconds` | 60 | How long after the 5-hour reset the reset timer wakes the session. |

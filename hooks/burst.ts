@@ -1,5 +1,5 @@
 import { isSameReset } from './forecast'
-import { windowOf } from './levels'
+import { isKind, windowOf } from './levels'
 import type { Limit } from './levels'
 import type { Held, Kept, Latch, Latches, Sample, Samples, Trail, Tuning } from '../types'
 
@@ -9,8 +9,7 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 
 /** How far back the burst of a window kind looks, or undefined for a kind headroom does not know. */
-export const lookbackOf = (kind: string, tuning: Tuning): number | undefined =>
-  kind === 'five_hour' || kind === 'seven_day' ? tuning.lookback[kind] : undefined
+export const lookbackOf = (kind: string, tuning: Tuning): number | undefined => (isKind(kind) ? tuning.lookback[kind] : undefined)
 
 /** A lookback in words: `20 minutes`, `3 hours`, `1 hour`. */
 export const span = (ms: number): string => {
@@ -22,7 +21,7 @@ export const span = (ms: number): string => {
 const isSameWindow = (resetsAt: string, limit: Limit, tuning: Tuning): boolean =>
   limit.resetsAt !== undefined && isSameReset(Date.parse(limit.resetsAt), Date.parse(resetsAt), tuning)
 
-/** The trail after one more reading: older samples dropped, a reset or a drop starting it over. */
+/** The trail after one more reading: the first sample of each new value and the newest kept, then the samples older than the lookback dropped but the newest of them, so the value standing at the lookback start stays; a reset or a drop starts it over. */
 export const record = (prev: Trail | undefined, limit: Limit, now: number, tuning: Tuning): Trail | undefined => {
   const lookback = lookbackOf(limit.kind, tuning)
 
@@ -31,33 +30,38 @@ export const record = (prev: Trail | undefined, limit: Limit, now: number, tunin
   }
 
   const last = prev?.samples.at(-1)
-  const kept =
+  const earlier =
     prev !== undefined && last !== undefined && isSameWindow(prev.resetsAt, limit, tuning) && limit.percentUsed >= last.used
-      ? prev.samples.filter(sample => sample.at >= now - lookback && sample.at < now)
+      ? prev.samples.filter(sample => sample.at < now)
       : []
+  const all = [...earlier, { at: now, used: limit.percentUsed }]
+  const changes = all.filter((sample, i) => i === all.length - 1 || sample.used !== all[i - 1]?.used)
+  const standing = changes.findLastIndex(sample => sample.at < now - lookback)
+  const samples = changes.slice(Math.max(standing, 0))
 
-  return { resetsAt: limit.resetsAt, samples: [...kept, { at: now, used: limit.percentUsed }] }
+  return { resetsAt: limit.resetsAt, samples }
 }
 
 /** The recent spend of a window in percent per millisecond, or null while its samples span under half the lookback. */
 export const usageRate = (trail: Trail | undefined, limit: Limit, now: number, tuning: Tuning): number | null => {
   const lookback = lookbackOf(limit.kind, tuning)
-  const samples = trail?.samples.filter(sample => sample.at >= now - (lookback ?? 0)) ?? []
-  const first = samples[0]
-  const last = samples.at(-1)
+  const last = trail?.samples.at(-1)
+  const standing = trail?.samples.findLast(sample => sample.at <= now - (lookback ?? 0))
+  const first = standing ?? trail?.samples[0]
 
   if (
     trail === undefined ||
     lookback === undefined ||
     first === undefined ||
     last === undefined ||
-    !isSameWindow(trail.resetsAt, limit, tuning) ||
-    last.at - first.at < lookback / 2
+    !isSameWindow(trail.resetsAt, limit, tuning)
   ) {
     return null
   }
 
-  return (last.used - first.used) / (last.at - first.at)
+  const start = standing === undefined ? first.at : now - lookback
+
+  return now - start < lookback / 2 ? null : (last.used - first.used) / (now - start)
 }
 
 /** The context trail after one tool call: the last readings kept, a drop starting it over. */
@@ -83,24 +87,24 @@ export const contextRise = (trail: readonly number[]): number | null => {
 export type Rule = { on: number; off: number; settle: number; pause: number; isWorse: (value: number, told: number) => boolean }
 
 /** A latch nothing has lit yet. */
-export const DARK: Latch = { isOn: false, belowSince: null, told: null }
+export const DARK: Latch = { isOn: false, belowSince: null, litAt: null, told: null }
 
 const WORSE = 1.5
 
 /** The rule of a window kind's usage burst, in percent per millisecond, or undefined for a kind headroom does not know. */
 export const usageRule = (kind: string, tuning: Tuning): Rule | undefined => {
-  const window = windowOf(kind)
-  const lookback = lookbackOf(kind, tuning)
-
-  if (window === undefined || lookback === undefined) {
+  if (!isKind(kind)) {
     return undefined
   }
 
+  const window = windowOf(kind)
   const safe = 100 / window.length
+  const { factor, release } = tuning.burst[kind]
+  const lookback = tuning.lookback[kind]
 
   return {
-    on: tuning.burstFactor * safe,
-    off: tuning.releaseFactor * safe,
+    on: factor * safe,
+    off: release * safe,
     settle: lookback / 4,
     pause: lookback,
     isWorse: (value, told) => value >= told * WORSE,
@@ -123,12 +127,13 @@ export const latch = (prev: Latch, value: number | null, at: number, rule: Rule)
   const belowSince = prev.isOn && level < rule.off ? (prev.belowSince ?? at) : null
   const isOn = lights || (prev.isOn && (belowSince === null || at - belowSince < rule.settle))
   const { told } = prev
+  const litAt = lights ? at : isOn ? prev.litAt : null
   const tell =
     isOn &&
     value !== null &&
     ((lights && (told === null || at - told.at >= rule.pause)) || (told !== null && rule.isWorse(value, told.value)))
 
-  return { next: { isOn, belowSince: isOn ? belowSince : null, told: tell ? { at, value } : told }, tell }
+  return { next: { isOn, belowSince: isOn ? belowSince : null, litAt, told: tell ? { at, value } : told }, tell }
 }
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -158,6 +163,7 @@ const isLatch = (value: unknown): value is Latch =>
   isRecord(value) &&
   typeof value.isOn === 'boolean' &&
   (value.belowSince === null || isNumber(value.belowSince)) &&
+  (value.litAt === null || isNumber(value.litAt)) &&
   (value.told === null || (isRecord(value.told) && isNumber(value.told.at) && isNumber(value.told.value)))
 
 /** Whether a stored value has the shape of the kept usage burst and margin state. */
@@ -169,7 +175,7 @@ export const isKept = (value: unknown): value is Kept =>
   Object.values(value.held).every(name => typeof name === 'string' && NAMES.includes(name))
 
 const usageOnly = <T>(record: Partial<Record<string, T>>): Partial<Record<string, T>> =>
-  Object.fromEntries(Object.entries(record).filter(([key]) => windowOf(key) !== undefined))
+  Object.fromEntries(Object.entries(record).filter(([key]) => isKind(key)))
 
 /** The part of the burst and margin state that belongs to the account: the rate-limit windows, never the context. */
 export const keepOf = (latches: Latches, held: Held): Kept => ({ latches: usageOnly(latches), held: usageOnly(held) })
