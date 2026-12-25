@@ -31,7 +31,7 @@ export type Span = { text: string; color?: Color }
 /** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
 export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
 
-/** One window's reading at the band's time: its label, reset state, projection, pace, run-out (now at 100% used, for a known window whose reset lies ahead) and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
+/** One window's reading at the band's time: its label, reset state, projection, pace, run-out (now at 100% used, for a known window whose reset lies ahead within the window's length) and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
 export type WindowReading = {
   limit: Limit
   label: string
