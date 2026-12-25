@@ -2125,7 +2125,7 @@ describe('the resume segment over time', () => {
         { look: true },
       ],
       segments: ['⟲ <4m', '⟲ <4m', '⟲ <3m', '⟲ <2m'],
-      draws: 3,
+      draws: 2,
       fail: undefined,
     },
     {
@@ -2142,7 +2142,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: ['⟲ <1m', null],
-      draws: 2,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2150,7 +2150,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { call: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2158,7 +2158,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2166,7 +2166,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2190,7 +2190,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a [r1]' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2198,7 +2198,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: `${A} [r1]` }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2206,7 +2206,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'fix [p2] impl', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'fix [p2] impl' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2303,7 +2303,7 @@ describe('the resume segment over time', () => {
       options: { agents_note: false },
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: [null],
-      draws: 1,
+      draws: 0,
       fail: undefined,
     },
     {
@@ -2311,7 +2311,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { refuse: { event: 'state.set', key: 'tick' } }, { advance: 0 }, { count: true }, { advance: 12_001 }, { look: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m'],
-      draws: 1,
+      draws: 0,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
     },
     {
@@ -2346,7 +2346,7 @@ describe('the resume segment over time', () => {
         { look: true },
       ],
       segments: ['⟲ <2m'],
-      draws: 2,
+      draws: 1,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.get: implementers down'] },
     },
     {
@@ -2381,7 +2381,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: [],
-      draws: 1,
+      draws: 0,
       fail: {
         logs: [
           'headroom: the resume note could not be made: HooksError: headroom: $.state.get: implementers down',
@@ -2405,7 +2405,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: [],
-      draws: 1,
+      draws: 0,
       fail: { logs: ['headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down'] },
     },
   ]
@@ -2481,10 +2481,15 @@ describe('the resume segment over time', () => {
 
         return <Text>engine</Text>
       })
-      const { clock, logs } = await simulate($, on, {
-        'agent.list': () => ({ value: listed.now }),
-        'tool.call': () => answers.next,
-      })
+      const { clock, logs } = await simulate(
+        $,
+        on,
+        {
+          'agent.list': () => ({ value: listed.now }),
+          'tool.call': () => answers.next,
+        },
+        { env: {} },
+      )
       const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
       for (const [i, step] of row.steps.entries()) {
         if ('failAt' in step) {
