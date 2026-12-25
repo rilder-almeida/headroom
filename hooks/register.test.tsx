@@ -3751,24 +3751,58 @@ test('[Fail] When: a measure at 70% used with 2h30 left reads four 5h windows of
   expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full'])
 })
 
-test('[Success] When: a reload finds a reading and a history in $.state and no history in state.json ; Should: draw /headroom from the kept history and read state.json for none', async ($, on) => {
+test('[Success] When: a reload finds a history in $.state, another in state.json, and a measure whose write is refused ; Should: draw /headroom from the kept history', async ($, on) => {
   const files: Files = {}
 
-  on('state.get', (_, e, next) => {
-    if (e.key === 'history') {
-      return { value: { value: { shape: 'history-1', value: SEVENTEEN }, version: 1 } }
+  putFile(files, STATE_FILE, JSON.stringify({ version: 1, writer: '1.2.0', account: { windows: {} }, sessions: {}, history: { five_hour: SEVENTEEN.five_hour.map(one => ({ ...one, final: 40 })) } }))
+  on('state.get', async (_, e, next) => {
+    const got = await next(e)
+
+    if (e.key === 'history' && got.value?.value === undefined) {
+      return { value: { value: { shape: 'history-1', value: SEVENTEEN }, version: got.value?.version ?? 0 } }
     }
 
-    return e.key === 'reading' ? { value: { value: { context: 30, rateLimits: [SEVENTY] }, version: 1 } } : next(e)
+    return got
   })
-  const { live, counted, logs } = await sharing($, on, files)
+  const { live, measure, logs } = await sharing($, on, files, { refuseWrites: true })
 
   live.limits = [SEVENTY]
+  await measure(30, [SEVENTY])
   const { text } = await run($)
 
   expect(text).toMatch(SEVENTY_HOT)
-  expect(counted.stateReads).toBe(0)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full'])
+})
+
+test('[Success] When: the heartbeat lands several times with an unchanged history in state.json ; Should: draw the band once for the first history and no more', async ($, on) => {
+  const files: Files = {}
+  const drawn = { count: 0 }
+
+  seedHistory(files)
+  on('ui.render', ($, e) => {
+    drawn.count += 1
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>engine</Text>
+  })
+  const { measure, live, clock, counted, logs } = await sharing($, on, files)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  live.limits = [SEVENTY]
+  drawn.count = 0
+  await measure(30, [SEVENTY])
+  await clock.advance(1_000)
+  const first = drawn.count
+  const written = counted.writes
+
+  drawn.count = 0
+  await clock.advance(3 * MINUTE)
+
+  expect(first).toBe(1)
+  expect(counted.writes).toBeGreaterThan(written)
+  expect(drawn.count).toBe(0)
   expect(about(logs, SHARED)).toEqual([])
+  await band.unmount()
 })
 
 test('[Success] When: /headroom is asked while the first measure of a process is queued ; Should: show the pace with the history that measure read', async ($, on) => {
