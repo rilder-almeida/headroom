@@ -106,10 +106,21 @@ test('[Fail] When: a tuning value is out of range ; Should: refuse and name the 
     { name: '[Fail] When: pace_warmup_percent is 100 ; Should: refuse and name the field', options: { pace_warmup_percent: 100 }, message: /pace_warmup_percent \(100\) must be below 100/ },
     { name: '[Fail] When: burst_5h_release_factor exceeds burst_5h_factor ; Should: refuse and name the field', options: { burst_5h_release_factor: 2.5 }, message: /^headroom: burst_5h_release_factor \(2\.5\) must not exceed burst_5h_factor \(2\)$/ },
     { name: '[Fail] When: burst_7d_release_factor exceeds burst_7d_factor ; Should: refuse and name the field', options: { burst_7d_release_factor: 3.5 }, message: /^headroom: burst_7d_release_factor \(3\.5\) must not exceed burst_7d_factor \(3\)$/ },
+    { name: '[Fail] When: pace_5h_margin is above the default pace_warm_at ; Should: refuse and name both fields', options: { pace_5h_margin: 30 }, message: /^headroom: pace_5h_margin \(30\) must be below pace_warm_at \(20\)$/ },
+    { name: '[Fail] When: pace_7d_margin is above the default pace_warm_at ; Should: refuse and name both fields', options: { pace_7d_margin: 25 }, message: /^headroom: pace_7d_margin \(25\) must be below pace_warm_at \(20\)$/ },
+    { name: '[Fail] When: pace_5h_margin equals pace_warm_at ; Should: refuse and name both fields', options: { pace_5h_margin: 20 }, message: /^headroom: pace_5h_margin \(20\) must be below pace_warm_at \(20\)$/ },
+    { name: '[Fail] When: pace_warm_at is lowered to the default 5h margin ; Should: refuse and name both fields', options: { pace_warm_at: 10 }, message: /^headroom: pace_5h_margin \(10\) must be below pace_warm_at \(10\)$/ },
     { name: '[Fail] When: burst_context_release_points exceeds burst_context_points ; Should: refuse and name the field', options: { burst_context_release_points: 11 }, message: /burst_context_release_points \(11\) must not exceed burst_context_points \(10\)/ },
   ]) {
     expect(() => ladders(options), name).toThrow(message)
   }
+})
+
+test('[Success] When: pace_warm_at is raised above a pace margin ; Should: load both', () => {
+  const got = ladders({ pace_warm_at: 40, pace_5h_margin: 30, pace_7d_margin: 25 })
+
+  expect(got.pace[0]?.at).toBe(40)
+  expect(got.tuning.margin).toEqual({ context: 0, five_hour: 30, seven_day: 25 })
 })
 
 test('[Fail] When: a threshold or wake_at is out of range ; Should: refuse and name the field', () => {

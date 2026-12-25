@@ -157,11 +157,24 @@ export const ladders = (options: Record<string, unknown>): Ladders => {
 
   inRange('wake_at', wakeAt, 0, 100)
 
+  const pace = ladder('pace', options)
+  const tuned = tuning(options)
+  const first = Math.min(...pace.map(level => level.at))
+
+  for (const [key, margin] of [
+    [KNOBS.margin5h.key, tuned.margin.five_hour],
+    [KNOBS.margin7d.key, tuned.margin.seven_day],
+  ] as const) {
+    if (margin >= first) {
+      throw new Error(`headroom: ${key} (${margin}) must be below pace_warm_at (${first})`)
+    }
+  }
+
   return {
     context: ladder('context', options),
-    pace: ladder('pace', options),
+    pace,
     wakeAt,
-    tuning: tuning(options),
+    tuning: tuned,
     symbol: typeof options.burst_symbol === 'string' && options.burst_symbol.trim() !== '' ? options.burst_symbol.trim() : DEFAULT_SYMBOL,
     agentsNote: options.agents_note !== false,
   }
