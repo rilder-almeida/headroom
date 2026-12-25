@@ -55,6 +55,9 @@ export type Reading = {
   rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[]
 }
 
+/** A window that ended: when it was due to reset and the last use seen. */
+export type HistoryEntry = { resetsAt: string; final: number }
+
 /** Whether the person answered the current ask: not yet, continue, or block. */
 export type Grant = 'pending' | 'granted' | 'blocked'
 
@@ -75,6 +78,7 @@ declare module 'claude-code' {
       grant: Shaped<Grant>
       armedFor: Shaped<Armed | null>
       reading: Reading | null
+      history: Shaped<Partial<Record<string, HistoryEntry[]>> | null>
       details: boolean
       samples: Samples
       trail: number[]

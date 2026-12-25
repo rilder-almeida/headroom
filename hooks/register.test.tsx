@@ -2125,7 +2125,7 @@ describe('the resume segment over time', () => {
         { look: true },
       ],
       segments: ['⟲ <4m', '⟲ <4m', '⟲ <3m', '⟲ <2m'],
-      draws: 2,
+      draws: 3,
       fail: undefined,
     },
     {
@@ -2142,7 +2142,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: ['⟲ <1m', null],
-      draws: 1,
+      draws: 2,
       fail: undefined,
     },
     {
@@ -2150,7 +2150,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { call: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2158,7 +2158,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2166,7 +2166,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2190,7 +2190,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'impl-a [r1]' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2198,7 +2198,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: `${A} [r1]` }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2206,7 +2206,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'fix [p2] impl', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { advance: 1_000 }, { send: 'fix [p2] impl' }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m', null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2303,7 +2303,7 @@ describe('the resume segment over time', () => {
       options: { agents_note: false },
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { look: true }, { count: true }, { advance: 10 * MIN }],
       segments: [null],
-      draws: 0,
+      draws: 1,
       fail: undefined,
     },
     {
@@ -2311,7 +2311,7 @@ describe('the resume segment over time', () => {
       options: {},
       steps: [{ list: [agent(A, 'impl-a', LEFT_3M12)] }, { edit: A }, { report: A }, { refuse: { event: 'state.set', key: 'tick' } }, { advance: 0 }, { count: true }, { advance: 12_001 }, { look: true }, { advance: 10 * MIN }],
       segments: ['⟲ <4m'],
-      draws: 0,
+      draws: 1,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.set: tick down'] },
     },
     {
@@ -2346,7 +2346,7 @@ describe('the resume segment over time', () => {
         { look: true },
       ],
       segments: ['⟲ <2m'],
-      draws: 1,
+      draws: 2,
       fail: { logs: ['headroom: the band could not be redrawn: HooksError: headroom: $.state.get: implementers down'] },
     },
     {
@@ -2381,7 +2381,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: [],
-      draws: 0,
+      draws: 1,
       fail: {
         logs: [
           'headroom: the resume note could not be made: HooksError: headroom: $.state.get: implementers down',
@@ -2405,7 +2405,7 @@ describe('the resume segment over time', () => {
         { advance: 10 * MIN },
       ],
       segments: [],
-      draws: 0,
+      draws: 1,
       fail: { logs: ['headroom: the band redraw could not be armed: HooksError: headroom: $.state.get: implementers down'] },
     },
   ]
@@ -3709,7 +3709,6 @@ test('[Fail] When: a history read is refused while no write lands ; Should: read
   const { measure, live, logs } = await sharing($, on, files, { refuseWrites: true })
 
   live.limits = [CASE_1]
-  await measure(30, [CASE_1])
   live.refusedOnce = [STATE_FILE]
   await measure(30, [CASE_1])
   await measure(30, [CASE_1])
@@ -3717,9 +3716,59 @@ test('[Fail] When: a history read is refused while no write lands ; Should: read
 
   expect(text).toContain('pace -51%')
   expect(about(logs, SHARED)).toEqual([
-    'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
     'headroom: the shared file could not be read for its history: HooksError: headroom: $.fs.read: busy',
+    'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
   ])
+})
+
+const SEVENTY: SessionRateLimit = { kind: 'five_hour', percentUsed: 70, resetsAt: resetIn(2.5 * HOUR) }
+const SEVENTY_HOT = /^5h +70% +pace \+56% +hot /m
+
+test('[Fail] When: a measure at 70% used with 2h30 left reads four 5h windows of final 17 and its write is refused ; Should: show pace +56% hot in /headroom and log the one write failure', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files, { refuseWrites: true })
+
+  live.limits = [SEVENTY]
+  await measure(30, [SEVENTY])
+  const { text } = await run($)
+
+  expect(text).toMatch(SEVENTY_HOT)
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full'])
+})
+
+test('[Success] When: a reload finds a reading and a history in $.state and no history in state.json ; Should: draw /headroom from the kept history and read state.json for none', async ($, on) => {
+  const files: Files = {}
+
+  on('state.get', (_, e, next) => {
+    if (e.key === 'history') {
+      return { value: { value: { shape: 'history-1', value: SEVENTEEN }, version: 1 } }
+    }
+
+    return e.key === 'reading' ? { value: { value: { context: 30, rateLimits: [SEVENTY] }, version: 1 } } : next(e)
+  })
+  const { live, counted, logs } = await sharing($, on, files)
+
+  live.limits = [SEVENTY]
+  const { text } = await run($)
+
+  expect(text).toMatch(SEVENTY_HOT)
+  expect(counted.stateReads).toBe(0)
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: /headroom is asked while the first measure of a process is queued ; Should: show the pace with the history that measure read', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.limits = [SEVENTY]
+  const [, { text }] = await Promise.all([measure(30, [SEVENTY]), run($)])
+
+  expect(text).toMatch(SEVENTY_HOT)
+  expect(about(logs, SHARED)).toEqual([])
 })
 
 test('[Success] When: the session ends after another session added history ; Should: take the history its last write read', async ($, on) => {

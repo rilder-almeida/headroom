@@ -10,7 +10,7 @@ import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
 import { duration, isSameReset } from './forecast'
 import { commitShared, pathsOf, readHistory, tenth } from './state'
-import type { Derived, Paths, SessionEntry } from './state'
+import type { Derived, Paths, SessionEntry, Shared } from './state'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -32,6 +32,7 @@ const pending = atom({ plugin: 'headroom', key: 'pending' } as const, null)
 const armedFor = atom({ plugin: 'headroom', key: 'armedFor' } as const, null as Armed | null, { shape: 'armed-2' })
 const grant = atom({ plugin: 'headroom', key: 'grant' } as const, 'pending' as Grant, { shape: 'grant-2' })
 const reading = atom({ plugin: 'headroom', key: 'reading' } as const, null as Reading | null)
+const history = atom({ plugin: 'headroom', key: 'history' } as const, null as Shared['history'] | null, { shape: 'history-1' })
 const details = atom({ plugin: 'headroom', key: 'details' } as const, false)
 const samples = atom({ plugin: 'headroom', key: 'samples' } as const, {} as Samples)
 const trail = atom({ plugin: 'headroom', key: 'trail' } as const, [] as number[])
@@ -65,11 +66,15 @@ const KEPT_KEY = 'burst'
 
 let saved = ''
 
-let history: BandInput['history'] | null = null
+const remember = async ($: EngineInterface, found: Shared['history'] | null): Promise<void> => {
+  if (found !== null && JSON.stringify(found) !== JSON.stringify(await read($, history))) {
+    await update($, history, () => found)
+  }
+}
 
 const bandOf = async ($: EngineInterface, config: Ladders, last: Reading | null): Promise<BandInput> => ({
   reading: last,
-  history: history ?? {},
+  history: (await read($, history)) ?? {},
   samples: await read($, samples),
   trail: await read($, trail),
   latches: await read($, latches),
@@ -526,7 +531,7 @@ const shareNow = async (
           ),
         )
 
-  history = await commitShared(
+  const wrote = await commitShared(
     $,
     known.paths,
     { id, session, windows, now, isBeat },
@@ -534,6 +539,8 @@ const shareNow = async (
     known.writer,
     config.tuning,
   )
+
+  await remember($, wrote)
 
   heartbeat($, config)
 }
@@ -562,13 +569,16 @@ const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<voi
 
 const leave = async ($: EngineInterface, config: Ladders, known: Facts, id: string): Promise<void> => {
   lastShot = ''
-  history = await commitShared(
+  await remember(
     $,
-    known.paths,
-    { id, session: null, windows: {}, now: await $.clock.now(), isBeat: false },
-    () => Promise.resolve(false),
-    known.writer,
-    config.tuning,
+    await commitShared(
+      $,
+      known.paths,
+      { id, session: null, windows: {}, now: await $.clock.now(), isBeat: false },
+      () => Promise.resolve(false),
+      known.writer,
+      config.tuning,
+    ),
   )
 }
 
@@ -581,12 +591,15 @@ const measure = (
   enqueue(async () => {
     const known = await factsOf($)
 
-    if (known !== null && history === null) {
-      history = await readHistory($, known.paths).catch((error: unknown) => {
-        $.ui.log(`${NOTE} could not be read for its history: ${String(error)}`, { to: 'debug' })
+    if (known !== null && (await read($, history)) === null) {
+      await remember(
+        $,
+        await readHistory($, known.paths).catch((error: unknown) => {
+          $.ui.log(`${NOTE} could not be read for its history: ${String(error)}`, { to: 'debug' })
 
-        return null
-      })
+          return null
+        }),
+      )
     }
 
     const view = await measureNow($, config, e, isToolCall)
@@ -1034,7 +1047,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'headroom' }, async $ => ({
-    text: await $.session.usage().then(async usage => report(await bandOf($, config, readingOf(usage)))),
+    text: await enqueue(async () => report(await bandOf($, config, readingOf(await $.session.usage())))),
     isTextDisplayOnly: true,
   }))
 }

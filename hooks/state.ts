@@ -1,4 +1,4 @@
-import type { Tuning } from '../types'
+import type { HistoryEntry, Tuning } from '../types'
 import { isSameReset } from './forecast'
 import { isKind, KINDS } from './levels'
 import type { Kind } from './levels'
@@ -36,8 +36,7 @@ export type SessionEntry = {
   cache: { state: string | null; expiresAt: string | null; lifetime: string | null; rewrites: number | null }
 }
 
-/** A window that ended: when it was due to reset and the last use seen. */
-export type HistoryEntry = { resetsAt: string; final: number }
+export type { HistoryEntry }
 
 /** The whole shared file. `history.<kind>` holds at most 4 entries, oldest first. */
 export type Shared = {
