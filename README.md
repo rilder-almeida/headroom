@@ -381,7 +381,7 @@ It never writes on every tool call.
 | `pace` | integer | the pace in percent, from `P` |
 | `level` | string | `ok`, `warm`, `hot` or `over` |
 | `outAt` | time or null | when the projection reaches 100, if before the reset |
-| `burst` | object or null | while lit: `{ "rate": <rate>, "since": <time> }` |
+| `burst` | object or null | while lit and its rate is known: `{ "rate": <rate>, "since": <time> }` |
 
 ### `sessions.<id>`
 
