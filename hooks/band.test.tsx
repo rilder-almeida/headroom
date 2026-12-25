@@ -684,7 +684,7 @@ describe('readingsOf', () => {
         atResets: [162],
       },
       {
-name: '[Success] When: the first worked case has history ; Should: give pace -51 and a window that lasts to its reset',
+        name: '[Success] When: the first worked case has history ; Should: give pace -51 and a window that lasts to its reset',
         band: { ...input(10, [CASE_1]), history: { five_hour: STEADY } },
         expected: {
           now: NOW,

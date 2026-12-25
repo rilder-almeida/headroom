@@ -70,55 +70,55 @@ describe('historyRate', () => {
 })
 
 describe('projectionOf', () => {
-  for (const { name, used, left, history, burstRate, warmup, rate, atReset, outAfter } of [
+  for (const { name, used, left, history, burstRate, rate, atReset, outAfter } of [
     {
       name: '[Success] When: the first worked case, 50% used with 2h left ; Should: blend the history rate and project 74.49',
-      used: 50, left: 2 * HOUR, history: steady, burstRate: null, warmup: T.warmup,
+      used: 50, left: 2 * HOUR, history: steady, burstRate: null,
       rate: 55.1 / (4.5 * HOUR), atReset: 74.49, outAfter: null,
     },
     {
       name: '[Success] When: the second worked case, 20% used with 3h left ; Should: blend the history rate and project 41.51',
-      used: 20, left: 3 * HOUR, history: steady, burstRate: null, warmup: T.warmup,
+      used: 20, left: 3 * HOUR, history: steady, burstRate: null,
       rate: 25.1 / (3.5 * HOUR), atReset: 41.51, outAfter: null,
     },
     {
       name: '[Success] When: the third worked case, a burst rate above the blend ; Should: take the burst rate and run out before the reset',
-      used: 20, left: 3 * HOUR, history: steady, burstRate: 45 / HOUR, warmup: T.warmup,
+      used: 20, left: 3 * HOUR, history: steady, burstRate: 45 / HOUR,
       rate: 45 / HOUR, atReset: 155, outAfter: (80 / 45) * HOUR,
     },
     {
       name: '[Success] When: a burst rate below the blend ; Should: keep the blend',
-      used: 50, left: 2 * HOUR, history: steady, burstRate: 5 / HOUR, warmup: T.warmup,
+      used: 50, left: 2 * HOUR, history: steady, burstRate: 5 / HOUR,
       rate: 55.1 / (4.5 * HOUR), atReset: 74.49, outAfter: null,
     },
     {
       name: '[Success] When: no history ; Should: blend toward the window own average',
-      used: 50, left: 2 * HOUR, history: [], burstRate: null, warmup: T.warmup,
+      used: 50, left: 2 * HOUR, history: [], burstRate: null,
       rate: 50 / (3 * HOUR), atReset: 83.33, outAfter: null,
     },
     {
       name: '[Success] When: 100% used ; Should: run out now',
-      used: 100, left: 2 * HOUR, history: steady, burstRate: null, warmup: T.warmup,
+      used: 100, left: 2 * HOUR, history: steady, burstRate: null,
       rate: 105.1 / (4.5 * HOUR), atReset: 146.71, outAfter: 0,
     },
     {
       name: '[Success] When: usage is past 100% ; Should: run out now',
-      used: 104, left: 2 * HOUR, history: steady, burstRate: null, warmup: T.warmup,
+      used: 104, left: 2 * HOUR, history: steady, burstRate: null,
       rate: 109.1 / (4.5 * HOUR), atReset: 152.49, outAfter: 0,
     },
     {
       name: '[Success] When: nothing is spent and no history exists ; Should: project no rate and no run-out',
-      used: 0, left: 2.5 * HOUR, history: [], burstRate: null, warmup: T.warmup,
+      used: 0, left: 2.5 * HOUR, history: [], burstRate: null,
       rate: 0, atReset: 0, outAfter: null,
     },
     {
       name: '[Success] When: 20 minutes into the window with history ; Should: project inside the warm-up',
-      used: 5, left: 5 * HOUR - 20 * MIN, history: steady, burstRate: null, warmup: T.warmup,
+      used: 5, left: 5 * HOUR - 20 * MIN, history: steady, burstRate: null,
       rate: 10.1 / (11 / 6 * HOUR), atReset: 30.71, outAfter: null,
     },
   ] as const) {
     test(name, () => {
-      const got = projectionOf(five(used, left), NOW, history, burstRate, { ...T, warmup })
+      const got = projectionOf(five(used, left), NOW, history, burstRate, T)
 
       expect(Math.abs((got?.rate ?? NaN) - rate) * HOUR).toBeLessThan(1e-9)
       expect(Math.abs((got?.atReset ?? NaN) - atReset)).toBeLessThan(0.01)
