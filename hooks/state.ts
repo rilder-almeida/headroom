@@ -1,8 +1,7 @@
 import type { Tuning } from '../types'
 import { isSameReset } from './forecast'
-
-/** A window kind the shared file carries. */
-export type Kind = 'five_hour' | 'seven_day'
+import { isKind, KINDS } from './levels'
+import type { Kind } from './levels'
 
 /** One rate-limit window of the account, as the shared file holds it. */
 export type WindowEntry = {
@@ -58,7 +57,6 @@ export type Parsed = { kind: 'ok'; doc: Shared } | { kind: 'unparsable' } | { ki
 /** The folder variables the paths come from. */
 export type PathEnv = { configDir?: string; home?: string; userProfile?: string }
 
-const KINDS: readonly Kind[] = ['five_hour', 'seven_day']
 const STATES: readonly string[] = ['busy', 'waiting', 'idle']
 const HISTORY_LIMIT = 4
 
@@ -374,8 +372,6 @@ const isSession = shapeOf({
 })
 
 const isHistory = shapeOf({ resetsAt: isText, final: isNumber })
-
-const isKind = (key: string): key is Kind => KINDS.some(kind => kind === key)
 
 const fieldsOf = (value: unknown): Json => (isJson(value) ? value : {})
 

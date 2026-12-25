@@ -6,7 +6,7 @@ import type { Ladders } from './config'
 import { contextRise, lookbackOf, usageRate } from './burst'
 import { duration, outIn, step } from './forecast'
 import { summary } from './summary'
-import { contextHit, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
+import { contextHit, isKind, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
 import type { Limit } from './levels'
 
 /** What the band draws from: the last reading, the stored forecasts, burst history and latches, the recorded implementers, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
@@ -58,7 +58,7 @@ export type Readings = {
 
 const windowReading = (band: BandInput, limit: Limit): WindowReading => {
   const { now, config } = band
-  const known = windowOf(limit.kind)
+  const known = isKind(limit.kind) ? windowOf(limit.kind) : undefined
   const reset = Date.parse(limit.resetsAt ?? '')
   const paced = paceOf(limit, now, config.tuning.warmup)
   const isBurst = band.latches[limit.kind]?.isOn === true

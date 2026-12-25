@@ -1,4 +1,4 @@
-import { paceOf, windowOf } from './levels'
+import { isKind, paceOf, windowOf } from './levels'
 import type { Limit } from './levels'
 import type { Forecast, Tuning } from '../types'
 
@@ -10,10 +10,10 @@ export const isSameReset = (a: number, b: number, tuning: Tuning): boolean => Ma
 
 /** How long a reading of a window kind takes to weigh half as much, or undefined for a kind headroom does not know. */
 export const halfLifeOf = (kind: string, tuning: Tuning): number | undefined =>
-  kind === 'five_hour' || kind === 'seven_day' ? tuning.halfLife[kind] : undefined
+  isKind(kind) ? tuning.halfLife[kind] : undefined
 
 const seed = (limit: Limit, now: number, reset: number, tuning: Tuning): Forecast | undefined => {
-  const window = windowOf(limit.kind)
+  const window = isKind(limit.kind) ? windowOf(limit.kind) : undefined
 
   if (window === undefined || limit.resetsAt === undefined || paceOf(limit, now, tuning.warmup) === null) {
     return undefined

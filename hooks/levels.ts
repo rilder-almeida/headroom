@@ -8,13 +8,16 @@ const HOUR = 3_600_000
 /** A rate-limit window kind headroom knows. */
 export type Kind = 'five_hour' | 'seven_day'
 
-const WINDOWS: Record<string, { length: number; label: '5h' | '7d' }> = {
+const WINDOWS: Record<Kind, { length: number; label: '5h' | '7d' }> = {
   five_hour: { length: 5 * HOUR, label: '5h' },
   seven_day: { length: 168 * HOUR, label: '7d' },
 }
 
 /** Whether a name is a window kind headroom knows. */
 export const isKind = (kind: string): kind is Kind => Object.keys(WINDOWS).includes(kind)
+
+/** Every window kind headroom knows, in the order the windows are listed. */
+export const KINDS: readonly Kind[] = Object.keys(WINDOWS).filter(isKind)
 
 const SEVERITY: readonly Action[] = ['none', 'alert', 'ask', 'block']
 
@@ -31,15 +34,14 @@ const ADVICE: Record<Hit['ladder'], Partial<Record<LevelName, string>>> = {
   },
 }
 
-/** The length and short label of a rate-limit window kind headroom knows. */
-export const windowOf = (kind: string): { length: number; label: '5h' | '7d' } | undefined =>
-  WINDOWS[kind]
+/** The length and short label of a rate-limit window kind. */
+export const windowOf = (kind: Kind): { length: number; label: '5h' | '7d' } => WINDOWS[kind]
 
 const highest = (value: number, ladder: readonly Level[]): Level | undefined =>
   ladder.filter(level => level.at <= value).at(-1)
 
 const marginOf = (key: string, tuning: Tuning): number =>
-  key === 'context' || key === 'five_hour' || key === 'seven_day' ? tuning.margin[key] : 0
+  key === 'context' || isKind(key) ? tuning.margin[key] : 0
 
 /** The level a value stands at: the highest it reaches, or a higher level it held before while it sits within the margin below it. */
 export const settle = (value: number, ladder: readonly Level[], held: LevelName | undefined, margin: number): Level | undefined => {
@@ -71,7 +73,7 @@ export const paceOf = (
   now: number,
   warmup: number,
 ): { value: number; window: '5h' | '7d' } | null => {
-  const window = windowOf(limit.kind)
+  const window = isKind(limit.kind) ? windowOf(limit.kind) : undefined
   const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
 
   if (window === undefined || Number.isNaN(reset)) {

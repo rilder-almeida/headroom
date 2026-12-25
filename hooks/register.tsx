@@ -16,6 +16,8 @@ import {
   atLeast,
   contextHit,
   effective,
+  isKind,
+  KINDS,
   line,
   paceHit,
   sameGate,
@@ -43,15 +45,13 @@ const tick = atom({ plugin: 'headroom', key: 'tick' } as const, 0)
 
 const offset = (ms: number): number => new Date(ms).getTimezoneOffset()
 
-const KIND = { '5h': 'five_hour', '7d': 'seven_day' } as const
-
 /** The run-out text for the window a pace hit came from. */
 const outOf = (hit: Hit, readings: Readings): string | undefined => {
   if (hit.ladder !== 'pace') {
     return undefined
   }
 
-  const out = readings.windows.find(one => one.limit.kind === KIND[hit.window])?.out ?? null
+  const out = readings.windows.find(one => one.limit.kind === KINDS.find(kind => windowOf(kind).label === hit.window))?.out ?? null
 
   return out === null ? undefined : duration(out)
 }
@@ -116,7 +116,7 @@ const loadStored = async <T,>(
 }
 
 const usageLine = (kind: string, rate: number, tuning: Tuning): string =>
-  `headroom: ${windowOf(kind)?.label ?? kind} burst, ${Math.round(rate * 3_600_000)}% per hour over the last ${span(lookbackOf(kind, tuning) ?? 0)}`
+  `headroom: ${isKind(kind) ? windowOf(kind).label : kind} burst, ${Math.round(rate * 3_600_000)}% per hour over the last ${span(lookbackOf(kind, tuning) ?? 0)}`
 
 const contextLine = (rise: number, count: number): string =>
   `headroom: context burst, up ${rise}% in the last ${count} tool call${count === 1 ? '' : 's'}`
@@ -362,7 +362,6 @@ type Facts = { paths: Paths; pid: number; writer: string }
 
 class Missing extends Error {}
 
-const KNOWN: readonly string[] = Object.values(KIND)
 const NOTE = 'headroom: the shared file'
 const MINUTE = 60_000
 const DAY = 86_400_000
@@ -461,13 +460,13 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
 }
 
 const windowsShotOf = (limits: SessionUsage['rateLimits']): string =>
-  JSON.stringify(limits.filter(limit => KNOWN.includes(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]))
+  JSON.stringify(limits.filter(limit => isKind(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]))
 
 const shotOf = (active: Active, lit: Latches): string =>
   JSON.stringify({
     state: working,
     level: active.context?.level.name ?? 'ok',
-    bursts: [lit.context?.isOn ?? false, ...Object.values(KIND).map(kind => lit[kind]?.isOn ?? false)],
+    bursts: [lit.context?.isOn ?? false, ...KINDS.map(kind => lit[kind]?.isOn ?? false)],
   })
 
 const shareNow = async (

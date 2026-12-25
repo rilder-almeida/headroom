@@ -1,5 +1,5 @@
 import { isSameReset } from './forecast'
-import { windowOf } from './levels'
+import { isKind, windowOf } from './levels'
 import type { Limit } from './levels'
 import type { Held, Kept, Latch, Latches, Sample, Samples, Trail, Tuning } from '../types'
 
@@ -8,10 +8,8 @@ export type { Kept, Latch, Latches, Sample, Samples, Trail }
 const MIN = 60_000
 const HOUR = 60 * MIN
 
-const isBurstKind = (kind: string): kind is 'five_hour' | 'seven_day' => kind === 'five_hour' || kind === 'seven_day'
-
 /** How far back the burst of a window kind looks, or undefined for a kind headroom does not know. */
-export const lookbackOf = (kind: string, tuning: Tuning): number | undefined => (isBurstKind(kind) ? tuning.lookback[kind] : undefined)
+export const lookbackOf = (kind: string, tuning: Tuning): number | undefined => (isKind(kind) ? tuning.lookback[kind] : undefined)
 
 /** A lookback in words: `20 minutes`, `3 hours`, `1 hour`. */
 export const span = (ms: number): string => {
@@ -95,12 +93,11 @@ const WORSE = 1.5
 
 /** The rule of a window kind's usage burst, in percent per millisecond, or undefined for a kind headroom does not know. */
 export const usageRule = (kind: string, tuning: Tuning): Rule | undefined => {
-  const window = windowOf(kind)
-
-  if (!isBurstKind(kind) || window === undefined) {
+  if (!isKind(kind)) {
     return undefined
   }
 
+  const window = windowOf(kind)
   const safe = 100 / window.length
   const { factor, release } = tuning.burst[kind]
   const lookback = tuning.lookback[kind]
@@ -178,7 +175,7 @@ export const isKept = (value: unknown): value is Kept =>
   Object.values(value.held).every(name => typeof name === 'string' && NAMES.includes(name))
 
 const usageOnly = <T>(record: Partial<Record<string, T>>): Partial<Record<string, T>> =>
-  Object.fromEntries(Object.entries(record).filter(([key]) => windowOf(key) !== undefined))
+  Object.fromEntries(Object.entries(record).filter(([key]) => isKind(key)))
 
 /** The part of the burst and margin state that belongs to the account: the rate-limit windows, never the context. */
 export const keepOf = (latches: Latches, held: Held): Kept => ({ latches: usageOnly(latches), held: usageOnly(held) })
