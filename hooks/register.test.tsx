@@ -3630,6 +3630,30 @@ test('[Success] When: one hour later the same used reads a lower pace level ; Sh
   expect(about(logs, SHARED)).toEqual([])
 })
 
+test('[Success] When: a window leaves its warm-up at ok with the same whole point ; Should: write its pace and level', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  await measure(30, [YOUNG])
+  await clock.advance(30 * MINUTE)
+  await measure(30, [YOUNG])
+
+  expect(stored(files)?.account.windows.five_hour).toEqual({
+    updatedAt: new Date(NOW + 30 * MINUTE).toISOString(),
+    used: 2,
+    resetsAt: YOUNG.resetsAt,
+    atReset: 15.9,
+    rate: 3.2,
+    pace: -86,
+    level: 'ok',
+    outAt: null,
+    burst: null,
+  })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
 test('[Success] When: the heartbeat writes after a measure ; Should: leave the derived fields as the measure wrote them', async ($, on) => {
   const files: Files = {}
 

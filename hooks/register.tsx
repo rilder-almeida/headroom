@@ -450,9 +450,9 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
 
 const HOUR = 3_600_000
 
-const windowsShotOf = (windows: readonly WindowReading[], standing: Held): string =>
+const windowsShotOf = (windows: readonly WindowReading[]): string =>
   JSON.stringify(
-    windows.filter(one => isKind(one.limit.kind)).map(({ limit }) => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt, standing[limit.kind]]),
+    windows.filter(one => isKind(one.limit.kind)).map(({ limit, pace }) => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt, pace?.level ?? null]),
   )
 
 const derivedOf = (one: WindowReading, now: number, litAt: number | null): Derived => ({
@@ -487,7 +487,7 @@ const shareNow = async (
   const now = await $.clock.now()
   const shot = shotOf(view.active, view.lit)
   const { readings } = view
-  const windowsShot = readings === null ? lastWindows : windowsShotOf(readings.windows, await read($, held))
+  const windowsShot = readings === null ? lastWindows : windowsShotOf(readings.windows)
 
   if (!isBeat && shot === lastShot && windowsShot === lastWindows) {
     return
