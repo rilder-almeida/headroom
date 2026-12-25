@@ -79,7 +79,7 @@ export const timingOf = (limit: Limit, now: number): { length: number; left: num
   return left <= 0 || left > length ? null : { length, left, elapsed: length - left }
 }
 
-/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, null inside the warm-up share of the window or without a projection. */
+/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, warm-up included, otherwise null inside the warm-up share of the window or without a projection. */
 export const paceOf = (
   limit: Limit,
   now: number,
@@ -93,15 +93,11 @@ export const paceOf = (
     return null
   }
 
-  if (timing.elapsed < timing.length * warmup) {
-    return null
-  }
-
   if (limit.percentUsed >= 100) {
     return full
   }
 
-  if (projection === null) {
+  if (timing.elapsed < timing.length * warmup || projection === null) {
     return null
   }
 

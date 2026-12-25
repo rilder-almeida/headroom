@@ -125,10 +125,10 @@ describe('paceOf', () => {
       expected: null,
     },
     {
-      name: '[Success] When: the window is at 100% used inside the warm-up ; Should: wait',
+      name: '[Success] When: the window is at 100% used inside the warm-up ; Should: give the threshold of the last level',
       limit: { kind: 'five_hour', percentUsed: 100, resetsAt: resetIn(4.6 * HOUR) },
       projection: null,
-      expected: null,
+      expected: FULL,
     },
     {
       name: '[Success] When: no projection exists ; Should: wait',

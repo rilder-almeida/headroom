@@ -780,6 +780,30 @@ name: '[Success] When: the first worked case has history ; Should: give pace -51
         atResets: [null],
       },
       {
+        name: '[Success] When: a young window with no history is at 100% used ; Should: give pace 100 and the over level',
+        band: input(10, [{ ...YOUNG, percentUsed: 100 }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { ...YOUNG, percentUsed: 100 },
+              label: '5h',
+              isKnown: true,
+              isReset: false,
+              projection: null,
+              pace: { value: 100, level: 'over', range: '>100%', reset: NOW + 4.6 * HOUR },
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
+      },
+      {
         name: '[Success] When: a window is at 100% used and pace_over_at is 150 ; Should: give pace 150 and the over level',
         band: { ...input(10, [{ kind: 'five_hour', percentUsed: 100, resetsAt: at(2.5 * HOUR) }]), config: ladders({ pace_over_at: 150 }) },
         expected: {
