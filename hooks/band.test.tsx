@@ -492,6 +492,30 @@ describe('readingsOf', () => {
         atResets: [null],
       },
       {
+        name: '[Success] When: the reset is past and the window is at 100% used ; Should: give no pace and no run-out',
+        band: input(10, [{ kind: 'five_hour', percentUsed: 100, resetsAt: at(-MIN) }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { kind: 'five_hour', percentUsed: 100, resetsAt: at(-MIN) },
+              label: '5h',
+              isKnown: true,
+              isReset: true,
+              projection: null,
+              pace: null,
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
+      },
+      {
         name: '[Success] When: the reset is this very instant ; Should: mark it reset',
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(0) }]),
         expected: {
@@ -780,7 +804,7 @@ describe('readingsOf', () => {
         atResets: [null],
       },
       {
-        name: '[Success] When: a young window with no history is at 100% used ; Should: give pace 100 and the over level',
+        name: '[Success] When: a young window with no history is at 100% used ; Should: give pace 100, the over level and a run-out of now',
         band: input(10, [{ ...YOUNG, percentUsed: 100 }]),
         expected: {
           now: NOW,
@@ -794,13 +818,13 @@ describe('readingsOf', () => {
               isReset: false,
               projection: null,
               pace: { value: 100, level: 'over', range: '>100%', reset: NOW + 4.6 * HOUR },
-              out: null,
+              out: 0,
               isBurst: false,
               burst: null,
             },
           ],
         },
-        outs: [null],
+        outs: ['0m'],
         atResets: [null],
       },
       {

@@ -2582,6 +2582,15 @@ test('[Success] When: a window is at 100% used ; Should: give the reason with th
   expect(asked[0]).toContain('headroom: 5h pace over +100%, out in 0m: start nothing new, finish the current step, then pause')
 })
 
+test('[Success] When: a window is at 100% used inside its warm-up with no history ; Should: give the reason with the last threshold and a run-out of 0m', async ($, on) => {
+  const { asked, measure, call } = await gate($, on, ['Continue'])
+
+  await measure(10, [{ kind: 'five_hour', percentUsed: 100, resetsAt: resetIn(4.6 * HOUR) }])
+  await call('a')
+
+  expect(asked[0]).toContain('headroom: 5h pace over +100%, out in 0m: start nothing new, finish the current step, then pause')
+})
+
 test('[Success] When: a pace hit asks before a tool call ; Should: give the reason with its run-out', { options: { pace_hot_action: 'ask' } }, async ($, on) => {
   const { asked, measure, call } = await gate($, on, ['Continue'])
 

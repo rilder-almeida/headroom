@@ -7,7 +7,7 @@ import { contextRise, lookbackOf, usageRate } from './burst'
 import { duration, projectionOf } from './forecast'
 import type { Projection } from './forecast'
 import { summary } from './summary'
-import { contextHit, isKind, paceOf, rangeOf, stageOf, windowHit, windowOf } from './levels'
+import { contextHit, isKind, paceOf, rangeOf, stageOf, timingOf, windowHit, windowOf } from './levels'
 import type { Kind, Limit } from './levels'
 import type { HistoryEntry } from './state'
 
@@ -31,7 +31,7 @@ export type Span = { text: string; color?: Color }
 /** A window's pace with what exists only with it: its level, the bound that ends the level and the reset time in milliseconds. */
 export type Pace = { value: number; level: LevelName | 'ok'; range: string; reset: number }
 
-/** One window's reading at the band's time: its label, reset state, projection, pace, run-out and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
+/** One window's reading at the band's time: its label, reset state, projection, pace, run-out (now at 100% used, while its reset lies ahead) and burst, with, while its burst is on and a rate is known, the burst rate and the lookback it spans in milliseconds. */
 export type WindowReading = {
   limit: Limit
   label: string
@@ -85,7 +85,7 @@ const windowReading = (band: BandInput, limit: Limit): WindowReading => {
             range: rangeOf(value, config.pace),
             reset,
           },
-    out: projection?.outIn ?? null,
+    out: timingOf(limit, now) !== null && limit.percentUsed >= 100 ? 0 : (projection?.outIn ?? null),
     isBurst,
     burst: rate === null || lookback === undefined ? null : { rate, lookback },
   }
