@@ -39,7 +39,7 @@ export type SessionEntry = {
 /** A window that ended: when it was due to reset and the last use seen. */
 export type HistoryEntry = { resetsAt: string; final: number }
 
-/** The whole shared file. */
+/** The whole shared file. `history.<kind>` holds at most 4 entries, oldest first. */
 export type Shared = {
   version: 1
   writer: string

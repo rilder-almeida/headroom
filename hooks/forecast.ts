@@ -13,7 +13,7 @@ export type Projection = { atReset: number; rate: number; outIn: number | null }
 const HISTORY_COUNT = 4
 const BLEND_WEIGHT = 0.3
 
-/** The median of `final / length` over the newest four history entries, or null without any. */
+/** The median of `final / length` over the newest four history entries, the last four of a history ordered oldest first, or null without any. */
 export const historyRate = (history: readonly HistoryEntry[], length: number): number | null => {
   const rates = history
     .slice(-HISTORY_COUNT)
