@@ -13,6 +13,7 @@ import {
   sameLevels,
   settle,
   stageOf,
+  timingOf,
   windowHit,
 } from './levels'
 import type { Limit } from './levels'
@@ -56,6 +57,31 @@ describe('the context margin', () => {
   ] as const) {
     test(name, () => {
       expect(contextHit(percent, wide.context, { context: held }, wide.tuning)?.level.name ?? null).toBe(expected)
+    })
+  }
+})
+
+describe('timingOf', () => {
+  for (const { name, limit, expected } of [
+    {
+      name: '[Success] When: the reset sits inside the window ; Should: give its length, what is left and what has elapsed',
+      limit: CASE_1,
+      expected: { length: 5 * HOUR, left: 2 * HOUR, elapsed: 3 * HOUR },
+    },
+    {
+      name: '[Success] When: the reset is exactly one window away ; Should: give a window with nothing elapsed',
+      limit: { ...CASE_1, resetsAt: resetIn(5 * HOUR) },
+      expected: { length: 5 * HOUR, left: 5 * HOUR, elapsed: 0 },
+    },
+    { name: '[Success] When: the window kind is unknown ; Should: give none', limit: { kind: 'spend_limit', percentUsed: 50, resetsAt: resetIn(2 * HOUR) }, expected: null },
+    { name: '[Success] When: the reset time is missing ; Should: give none', limit: { kind: 'five_hour', percentUsed: 50 }, expected: null },
+    { name: '[Success] When: the reset time is unreadable ; Should: give none', limit: { ...CASE_1, resetsAt: 'soon' }, expected: null },
+    { name: '[Success] When: the reset is now ; Should: give none', limit: { ...CASE_1, resetsAt: resetIn(0) }, expected: null },
+    { name: '[Success] When: the reset has passed ; Should: give none', limit: { ...CASE_1, resetsAt: resetIn(-HOUR) }, expected: null },
+    { name: '[Success] When: the reset is beyond the window ; Should: give none', limit: { ...CASE_1, resetsAt: resetIn(6 * HOUR) }, expected: null },
+  ] as const) {
+    test(name, () => {
+      expect(timingOf(limit, NOW)).toEqual(expected)
     })
   }
 })

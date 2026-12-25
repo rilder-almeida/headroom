@@ -1,4 +1,4 @@
-import { isKind, windowOf } from './levels'
+import { timingOf } from './levels'
 import type { Limit } from './levels'
 import type { HistoryEntry } from './state'
 import type { Tuning } from '../types'
@@ -36,18 +36,16 @@ export const projectionOf = (
   burstRate: number | null,
   tuning: Tuning,
 ): Projection | null => {
-  const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+  const timing = timingOf(limit, now)
 
-  if (!isKind(limit.kind) || Number.isNaN(reset)) {
+  if (timing === null) {
     return null
   }
 
-  const { length } = windowOf(limit.kind)
-  const left = reset - now
-  const elapsed = length - left
+  const { length, left, elapsed } = timing
   const past = historyRate(history, length)
 
-  if (left <= 0 || left > length || (past === null && (elapsed <= 0 || elapsed < length * tuning.warmup))) {
+  if (past === null && (elapsed <= 0 || elapsed < length * tuning.warmup)) {
     return null
   }
 

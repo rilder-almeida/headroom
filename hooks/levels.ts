@@ -65,14 +65,8 @@ export const contextHit = (
   return level === undefined ? null : { ladder: 'context', level, value: percent }
 }
 
-/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, null inside the warm-up share of the window or without a projection. */
-export const paceOf = (
-  limit: Limit,
-  now: number,
-  projection: Projection | null,
-  warmup: number,
-  full: number,
-): number | null => {
+/** The length of a window, the time left to its reset and the time elapsed since it began, or null for an unknown kind, an unreadable reset, a reset already passed or a reset farther than the window. A timing it gives has `0 < left <= length` and `0 <= elapsed < length`. */
+export const timingOf = (limit: Limit, now: number): { length: number; left: number; elapsed: number } | null => {
   const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
 
   if (!isKind(limit.kind) || Number.isNaN(reset)) {
@@ -82,7 +76,24 @@ export const paceOf = (
   const { length } = windowOf(limit.kind)
   const left = reset - now
 
-  if (left <= 0 || length - left < length * warmup) {
+  return left <= 0 || left > length ? null : { length, left, elapsed: length - left }
+}
+
+/** How far the projected use at the reset stands above or below what is left of the window, in percent: the threshold of the last level at 100% used, null inside the warm-up share of the window or without a projection. */
+export const paceOf = (
+  limit: Limit,
+  now: number,
+  projection: Projection | null,
+  warmup: number,
+  full: number,
+): number | null => {
+  const timing = timingOf(limit, now)
+
+  if (timing === null) {
+    return null
+  }
+
+  if (timing.elapsed < timing.length * warmup) {
     return null
   }
 
@@ -90,9 +101,11 @@ export const paceOf = (
     return full
   }
 
-  return projection === null
-    ? null
-    : Math.round((100 * (projection.atReset - limit.percentUsed)) / (100 - limit.percentUsed)) - 100
+  if (projection === null) {
+    return null
+  }
+
+  return Math.round((100 * (projection.atReset - limit.percentUsed)) / (100 - limit.percentUsed)) - 100
 }
 
 /** The pace level one window stands at, the margin holding its last level, or null. */
