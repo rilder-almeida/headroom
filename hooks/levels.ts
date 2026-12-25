@@ -5,10 +5,16 @@ export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
 const HOUR = 3_600_000
 
+/** A rate-limit window kind headroom knows. */
+export type Kind = 'five_hour' | 'seven_day'
+
 const WINDOWS: Record<string, { length: number; label: '5h' | '7d' }> = {
   five_hour: { length: 5 * HOUR, label: '5h' },
   seven_day: { length: 168 * HOUR, label: '7d' },
 }
+
+/** Whether a name is a window kind headroom knows. */
+export const isKind = (kind: string): kind is Kind => Object.keys(WINDOWS).includes(kind)
 
 const SEVERITY: readonly Action[] = ['none', 'alert', 'ask', 'block']
 

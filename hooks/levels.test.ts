@@ -4,6 +4,7 @@ import { ladders } from './config'
 import {
   contextHit,
   effective,
+  isKind,
   line,
   paceHit,
   paceOf,
@@ -195,4 +196,19 @@ test('the window margin comes from its kind', () => {
   expect(pace).toBe(-4)
   expect(windowHit({ ...limit, percentUsed: 55 }, NOW, D.pace, { five_hour: 'warm' }, D.tuning)?.level.name).toBe('warm')
   expect(windowHit({ ...limit, percentUsed: 55 }, NOW, D.pace, {}, D.tuning)).toBeNull()
+})
+
+describe('isKind', () => {
+  for (const [name, kind, expected] of [
+    ['[Success] When: the kind is five_hour ; Should: be a window kind', 'five_hour', true],
+    ['[Success] When: the kind is seven_day ; Should: be a window kind', 'seven_day', true],
+    ['[Success] When: the kind is context ; Should: not be a window kind', 'context', false],
+    ['[Success] When: the name is an inherited property ; Should: not be a window kind', 'toString', false],
+    ['[Success] When: the name is the constructor ; Should: not be a window kind', 'constructor', false],
+    ['[Success] When: the name is empty ; Should: not be a window kind', '', false],
+  ] as const) {
+    test(name, () => {
+      expect(isKind(kind)).toBe(expected)
+    })
+  }
 })
