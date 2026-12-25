@@ -3736,6 +3736,7 @@ test('[Fail] When: a history read is refused while no write lands ; Should: read
 
 const SEVENTY: SessionRateLimit = { kind: 'five_hour', percentUsed: 70, resetsAt: resetIn(2.5 * HOUR) }
 const SEVENTY_HOT = /^5h +70% +pace \+56% +hot /m
+const SEVENTY_HOT_LATER = /^5h +70% +pace \+51% +hot /m
 
 test('[Fail] When: a measure at 70% used with 2h30 left reads four 5h windows of final 17 and its write is refused ; Should: show pace +56% hot in /headroom and log the one write failure', async ($, on) => {
   const files: Files = {}
@@ -3774,6 +3775,32 @@ test('[Success] When: a reload finds a history in $.state, another in state.json
   expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full'])
 })
 
+test('[Success] When: a reload finds a history in $.state, an unparsable state.json, and a measure whose write is refused ; Should: read no history from the file and log only the write path', async ($, on) => {
+  const files: Files = {}
+
+  putFile(files, STATE_FILE, 'not json {')
+  on('state.get', async (_, e, next) => {
+    const got = await next(e)
+
+    if (e.key === 'history' && got.value?.value === undefined) {
+      return { value: { value: { shape: 'history-1', value: SEVENTEEN }, version: got.value?.version ?? 0 } }
+    }
+
+    return got
+  })
+  const { live, measure, logs } = await sharing($, on, files, { refuseWrites: true })
+
+  live.limits = [SEVENTY]
+  await measure(30, [SEVENTY])
+  const { text } = await run($)
+
+  expect(text).toMatch(SEVENTY_HOT)
+  expect(about(logs, SHARED)).toEqual([
+    'headroom: the shared file was set aside as /cfg/headroom/state.json.bad: it was unparsable',
+    'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
+  ])
+})
+
 test('[Success] When: the heartbeat lands several times with an unchanged history in state.json ; Should: draw the band once for the first history and no more', async ($, on) => {
   const files: Files = {}
   const drawn = { count: 0 }
@@ -3802,6 +3829,7 @@ test('[Success] When: the heartbeat lands several times with an unchanged histor
   expect(counted.writes).toBeGreaterThan(written)
   expect(drawn.count).toBe(0)
   expect(about(logs, SHARED)).toEqual([])
+  expect((await run($)).text).toMatch(SEVENTY_HOT_LATER)
   await band.unmount()
 })
 
