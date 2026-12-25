@@ -468,6 +468,30 @@ describe('readingsOf', () => {
         atResets: [null],
       },
       {
+        name: '[Success] When: an unknown window kind is at 100% used ; Should: give no run-out',
+        band: input(10, [{ kind: 'spend_limit', percentUsed: 100, resetsAt: at(HOUR) }]),
+        expected: {
+          now: NOW,
+          offset: ZERO,
+          context: { figure: { percent: 10, level: 'ok', range: '<45%', stage: 0 }, isBurst: false, rise: null },
+          windows: [
+            {
+              limit: { kind: 'spend_limit', percentUsed: 100, resetsAt: at(HOUR) },
+              label: 'spend_limit',
+              isKnown: false,
+              isReset: false,
+              projection: null,
+              pace: null,
+              out: null,
+              isBurst: false,
+              burst: null,
+            },
+          ],
+        },
+        outs: [null],
+        atResets: [null],
+      },
+      {
         name: '[Success] When: the reset is past ; Should: mark it reset',
         band: input(10, [{ kind: 'five_hour', percentUsed: 30, resetsAt: at(-MIN) }]),
         expected: {
