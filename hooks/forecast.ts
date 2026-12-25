@@ -1,5 +1,6 @@
 import { isKind, paceOf, windowOf } from './levels'
 import type { Limit } from './levels'
+import type { HistoryEntry } from './state'
 import type { Forecast, Tuning } from '../types'
 
 export type { Forecast }
@@ -73,6 +74,62 @@ export const outIn = (state: Forecast | undefined, limit: Limit, now: number): n
   const out = Math.max(0, (100 - limit.percentUsed) / state.rate)
 
   return out < reset - now ? out : null
+}
+
+/** One window's projected use at its reset, its rate in percent per millisecond and the milliseconds until it runs out, or null when it lasts to its reset. */
+export type Projection = { atReset: number; rate: number; outIn: number | null }
+
+const HISTORY_COUNT = 4
+const BLEND_WEIGHT = 0.3
+
+/** The median of `final / length` over the newest four history entries, or null without any. */
+export const historyRate = (history: readonly HistoryEntry[], length: number): number | null => {
+  const rates = history
+    .slice(-HISTORY_COUNT)
+    .map(one => one.final / length)
+    .sort((a, b) => a - b)
+  const mid = Math.floor(rates.length / 2)
+
+  if (rates.length === 0) {
+    return null
+  }
+
+  return rates.length % 2 === 1 ? (rates[mid] ?? NaN) : ((rates[mid - 1] ?? NaN) + (rates[mid] ?? NaN)) / 2
+}
+
+/** The use a window reaches at its reset, or null when the reading cannot be projected. */
+export const projectionOf = (
+  limit: Limit,
+  now: number,
+  history: readonly HistoryEntry[],
+  burstRate: number | null,
+  tuning: Tuning,
+): Projection | null => {
+  const reset = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+
+  if (!isKind(limit.kind) || Number.isNaN(reset)) {
+    return null
+  }
+
+  const { length } = windowOf(limit.kind)
+  const left = reset - now
+  const elapsed = length - left
+  const past = historyRate(history, length)
+
+  if (left <= 0 || left > length || (past === null && (elapsed <= 0 || elapsed < length * tuning.warmup))) {
+    return null
+  }
+
+  const weight = BLEND_WEIGHT * length
+  const blend = (limit.percentUsed + weight * (past ?? limit.percentUsed / elapsed)) / (elapsed + weight)
+  const rate = Math.max(blend, burstRate ?? 0)
+  const out = rate > 0 ? Math.max(0, (100 - limit.percentUsed) / rate) : null
+
+  return {
+    atReset: limit.percentUsed + rate * left,
+    rate,
+    outIn: out !== null && out < left ? out : null,
+  }
 }
 
 /** A short duration: `48m`, `1h05`, `2d 2h`. */
