@@ -1,7 +1,6 @@
 import { timingOf } from './levels'
 import type { Limit } from './levels'
-import type { HistoryEntry } from './state'
-import type { Tuning } from '../types'
+import type { HistoryEntry, Tuning } from '../types'
 
 const MIN = 60_000
 /** Whether two reset times sit close enough to name the same window. */

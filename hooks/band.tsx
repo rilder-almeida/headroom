@@ -1,6 +1,6 @@
 import type { Color } from 'claude-code'
 
-import type { Held, Implementers, Latches, LevelName, Reading, Samples } from '../types'
+import type { Held, HistoryEntry, Implementers, Latches, LevelName, Reading, Samples } from '../types'
 import { agentRows, boundOf, deadlineOf, idleOf, newestIdle } from './agents'
 import type { Ladders } from './config'
 import { contextRise, lookbackOf, usageRate } from './burst'
@@ -9,7 +9,6 @@ import type { Projection } from './forecast'
 import { summary } from './summary'
 import { contextHit, isKind, paceOf, rangeOf, stageOf, timingOf, windowHit, windowOf } from './levels'
 import type { Kind, Limit } from './levels'
-import type { HistoryEntry } from './state'
 
 /** What the band draws from: the last reading, the window history, burst samples and latches, the recorded implementers, the configuration, the time and the local offset from UTC at a given time, in minutes as `Date.getTimezoneOffset` gives it. */
 export type BandInput = {

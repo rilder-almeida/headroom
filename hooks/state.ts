@@ -36,8 +36,6 @@ export type SessionEntry = {
   cache: { state: string | null; expiresAt: string | null; lifetime: string | null; rewrites: number | null }
 }
 
-export type { HistoryEntry }
-
 /** The whole shared file. `history.<kind>` holds at most 4 entries, oldest first. */
 export type Shared = {
   version: 1

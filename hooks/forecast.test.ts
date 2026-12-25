@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { duration, historyRate, projectionOf } from './forecast'
 import { ladders } from './config'
-import type { HistoryEntry } from './state'
+import type { HistoryEntry } from '../types'
 
 const T = ladders({}).tuning
 

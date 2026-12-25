@@ -2,7 +2,8 @@ import { expect, test } from 'claude-code/testing'
 
 import { ladders } from './config'
 import { applyChange, commitShared, isBehind, parseShared, pathsOf, readHistory } from './state'
-import type { Change, Derived, HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
+import type { Change, Derived, Parsed, SessionEntry, Shared, WindowEntry } from './state'
+import type { HistoryEntry } from '../types'
 
 const window5: WindowEntry = {
   updatedAt: '2026-12-23T12:00:00.000Z',
