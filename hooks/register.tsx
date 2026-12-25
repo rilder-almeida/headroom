@@ -498,8 +498,6 @@ const shareNow = async (
     return
   }
 
-  lastShot = shot
-  lastWindows = windowsShot
   written.set(id, known)
   const stamp = new Date(now).toISOString()
   const session: SessionEntry = {
@@ -539,6 +537,11 @@ const shareNow = async (
     known.writer,
     config.tuning,
   )
+
+  if (wrote !== null) {
+    lastShot = shot
+    lastWindows = windowsShot
+  }
 
   await remember($, wrote)
 

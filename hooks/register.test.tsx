@@ -2662,6 +2662,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
     isRecordTorn: false,
     refused: [] as string[],
     refusedOnce: [] as string[],
+    writesRefused: 0,
   }
   const disk = diskOf(files, extra.manifest)
   const { hookEnv = { CLAUDE_PID: '4242' } } = extra
@@ -2706,6 +2707,12 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
         }
 
         if (extra.refuseWrites === true && e.path === STATE_FILE) {
+          return { deny: 'disk full' }
+        }
+
+        if (live.writesRefused > 0 && e.path === STATE_FILE) {
+          live.writesRefused -= 1
+
           return { deny: 'disk full' }
         }
 
@@ -3718,6 +3725,7 @@ test('[Fail] When: a history read is refused while no write lands ; Should: read
   expect(about(logs, SHARED)).toEqual([
     'headroom: the shared file could not be read for its history: HooksError: headroom: $.fs.read: busy',
     'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
+    'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
   ])
 })
 
@@ -3769,6 +3777,25 @@ test('[Success] When: /headroom is asked while the first measure of a process is
 
   expect(text).toMatch(SEVENTY_HOT)
   expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: a write is refused and the next measure has the same reading ; Should: write the window with its derived fields at the next measure and log the one failure', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.writesRefused = 1
+  await measure(30, [CASE_1])
+  await measure(30, [CASE_1])
+
+  expect(stored(files)?.account.windows.five_hour).toEqual({
+    updatedAt: new Date(NOW).toISOString(),
+    used: 50,
+    resetsAt: CASE_1.resetsAt,
+    ...CASE_1_DERIVED,
+  })
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full'])
 })
 
 test('[Success] When: the session ends after another session added history ; Should: take the history its last write read', async ($, on) => {
