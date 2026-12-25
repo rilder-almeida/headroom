@@ -2650,7 +2650,7 @@ const aliveAtOf = (text: string | undefined): string | undefined => {
 }
 
 const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => {
-  const counted = { writes: 0, changes: 0, reads: 0, settings: 0, usages: 0 }
+  const counted = { writes: 0, changes: 0, reads: 0, settings: 0, usages: 0, stateReads: 0 }
   const who = { id: 'sess-1' }
   const live = {
     percent: 30 as number | undefined,
@@ -2661,6 +2661,7 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
     isHookEnvDown: false,
     isRecordTorn: false,
     refused: [] as string[],
+    refusedOnce: [] as string[],
   }
   const disk = diskOf(files, extra.manifest)
   const { hookEnv = { CLAUDE_PID: '4242' } } = extra
@@ -2680,7 +2681,15 @@ const sharing = async ($: Engine, on: On, files: Files, extra: Sharing = {}) => 
           counted.reads += 1
         }
 
+        counted.stateReads += e.path === STATE_FILE ? 1 : 0
+
         if (live.refused.includes(e.path)) {
+          return { deny: 'busy' }
+        }
+
+        if (live.refusedOnce.includes(e.path)) {
+          live.refusedOnce = live.refusedOnce.filter(path => path !== e.path)
+
           return { deny: 'busy' }
         }
 
@@ -2743,7 +2752,7 @@ test('[Success] When: the first measure arrives ; Should: write the session, the
   expect(stored(files)).toMatchObject({
     version: 1,
     writer: '1.2.0',
-    account: { windows: { five_hour: { used: 30, resetsAt: resetIn(2.5 * HOUR), atReset: null, rate: null, pace: null, level: null, outAt: null, burst: null } } },
+    account: { windows: { five_hour: { used: 30, resetsAt: resetIn(2.5 * HOUR), atReset: 60, rate: 12, pace: -57, level: 'ok', outAt: null, burst: null } } },
     sessions: {
       'sess-1': {
         pid: 4242,
@@ -3151,6 +3160,7 @@ for (const row of [
     burst: { latches: { five_hour: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} },
     samples: { five_hour: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } },
     steps: [0, 21 * MINUTE, 6 * MINUTE],
+    changes: [1, 2],
   },
   {
     name: '[Success] When: only a 7d usage burst goes out ; Should: write once more with the same points',
@@ -3158,8 +3168,9 @@ for (const row of [
     burst: { latches: { seven_day: { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 60 / HOUR } } }, held: {} },
     samples: { seven_day: { resetsAt: resetIn(2.5 * HOUR), samples: [{ at: NOW - 10 * MINUTE, used: 20 }] } },
     steps: [0, 21 * MINUTE, 46 * MINUTE],
+    changes: [0, 1],
   },
-] satisfies { name: string; kind: 'five_hour' | 'seven_day'; burst: object; samples: object; steps: [number, number, number] }[]) {
+] satisfies { name: string; kind: 'five_hour' | 'seven_day'; burst: object; samples: object; steps: [number, number, number]; changes: [number, number] }[]) {
   test(row.name, async ($, on) => {
     const files: Files = {}
     const { burst, samples } = row
@@ -3171,7 +3182,7 @@ for (const row of [
 
     await tool(30, 30, row.steps[2], row.kind)
 
-    expect([before, counted.changes]).toEqual([0, 1])
+    expect([before, counted.changes]).toEqual(row.changes)
     expect(about(logs, SHARED)).toEqual([])
   })
 }
@@ -3494,4 +3505,221 @@ test('[Fail] When: the usage read fails after a state change ; Should: answer th
   expect(result).toEqual({ status: 'busy' })
   expect(counted.writes).toBe(0)
   expect(logs.filter(line => line.startsWith('headroom: the shared file could not be updated'))).toHaveLength(1)
+})
+
+const SEVENTEEN = { five_hour: [4, 3, 2, 1].map(n => ({ resetsAt: resetIn(-n * 5 * HOUR), final: 17 })) }
+
+const seedHistory = (files: Files): void => {
+  putFile(files, STATE_FILE, JSON.stringify({ version: 1, writer: '1.2.0', account: { windows: {} }, sessions: {}, history: SEVENTEEN }))
+}
+
+const LIT = { isOn: true, belowSince: null, litAt: NOW - 2 * MINUTE, told: { at: NOW - MINUTE, value: 45 / HOUR } }
+const CASE_1: SessionRateLimit = { kind: 'five_hour', percentUsed: 50, resetsAt: resetIn(2 * HOUR) }
+const CASE_3: SessionRateLimit = { kind: 'five_hour', percentUsed: 20, resetsAt: resetIn(3 * HOUR) }
+const YOUNG: SessionRateLimit = { kind: 'five_hour', percentUsed: 2, resetsAt: resetIn(4.8 * HOUR) }
+const CASE_1_DERIVED = { atReset: 74.5, rate: 12.2, pace: -51, level: 'ok', outAt: null, burst: null }
+const NO_DERIVED = { atReset: null, rate: null, pace: null, level: null, outAt: null, burst: null }
+
+for (const row of [
+  {
+    name: '[Success] When: the first worked case measures with four 5h windows of final 17 in the file ; Should: write atReset 74.5, rate 12.2 and pace -51 ok',
+    hasHistory: true,
+    stored: {},
+    limit: CASE_1,
+    derived: CASE_1_DERIVED,
+  },
+  {
+    name: '[Success] When: the third worked case measures with the 5h burst lit at 45% per hour ; Should: write pace +69 hot, the run-out and the burst since it lit',
+    hasHistory: true,
+    stored: {
+      samples: { five_hour: { resetsAt: CASE_3.resetsAt, samples: [{ at: NOW - 20 * MINUTE, used: 5 }] } },
+      burst: { latches: { five_hour: LIT }, held: {} },
+    },
+    limit: CASE_3,
+    derived: { atReset: 155, rate: 45, pace: 69, level: 'hot', outAt: new Date(NOW + 6_400_000).toISOString(), burst: { rate: 45, since: new Date(NOW - 2 * MINUTE).toISOString() } },
+  },
+  {
+    name: '[Success] When: the 5h burst is lit and its rate is not known yet ; Should: write a null burst',
+    hasHistory: true,
+    stored: { burst: { latches: { five_hour: LIT }, held: {} } },
+    limit: CASE_1,
+    derived: CASE_1_DERIVED,
+  },
+  {
+    name: '[Success] When: a window inside its warm-up measures with history ; Should: write atReset and rate with a null pace and level',
+    hasHistory: true,
+    stored: {},
+    limit: YOUNG,
+    derived: { atReset: 22, rate: 4.2, pace: null, level: null, outAt: null, burst: null },
+  },
+  {
+    name: '[Success] When: a window inside its warm-up measures without history ; Should: write every derived field null',
+    hasHistory: false,
+    stored: {},
+    limit: YOUNG,
+    derived: NO_DERIVED,
+  },
+  {
+    name: '[Success] When: a window at 100% used inside its warm-up measures without history ; Should: write pace 100 over and the run-out now with no projection',
+    hasHistory: false,
+    stored: {},
+    limit: { ...YOUNG, percentUsed: 100 },
+    derived: { atReset: null, rate: null, pace: 100, level: 'over', outAt: new Date(NOW).toISOString(), burst: null },
+  },
+] satisfies { name: string; hasHistory: boolean; stored: Record<string, unknown>; limit: SessionRateLimit; derived: object }[]) {
+  test(row.name, async ($, on) => {
+    const files: Files = {}
+
+    if (row.hasHistory) {
+      seedHistory(files)
+    }
+
+    const { measure, logs } = await sharing($, on, files, { stored: row.stored })
+
+    await measure(30, [row.limit])
+
+    expect(stored(files)?.account.windows.five_hour).toEqual({
+      updatedAt: new Date(NOW).toISOString(),
+      used: row.limit.percentUsed,
+      resetsAt: row.limit.resetsAt,
+      ...row.derived,
+    })
+    expect(about(logs, SHARED)).toEqual([])
+  })
+}
+
+test('[Success] When: the first measure finds four 5h windows of final 17 in the file ; Should: show pace -51% in /headroom', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.limits = [CASE_1]
+  await measure(30, [CASE_1])
+  const { text } = await run($)
+
+  expect(text).toContain('pace -51%')
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: one hour later the same used reads a lower pace level ; Should: write again with the derived fields replaced', async ($, on) => {
+  const files: Files = {}
+  const limit: SessionRateLimit = { kind: 'five_hour', percentUsed: 70, resetsAt: resetIn(2.5 * HOUR) }
+
+  seedHistory(files)
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  await measure(30, [limit])
+
+  expect(stored(files)?.account.windows.five_hour).toMatchObject({ pace: 56, level: 'hot' })
+
+  await clock.advance(HOUR)
+  await measure(30, [limit])
+
+  expect(stored(files)?.account.windows.five_hour).toEqual({
+    updatedAt: new Date(NOW + HOUR).toISOString(),
+    used: 70,
+    resetsAt: limit.resetsAt,
+    atReset: 92.5,
+    rate: 15,
+    pace: -25,
+    level: 'ok',
+    outAt: null,
+    burst: null,
+  })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Success] When: the heartbeat writes after a measure ; Should: leave the derived fields as the measure wrote them', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, clock, logs } = await sharing($, on, files)
+
+  await measure(30, [CASE_1])
+  await clock.advance(MINUTE)
+
+  expect(stored(files)?.sessions['sess-1']?.aliveAt).toBe(new Date(NOW + MINUTE).toISOString())
+  expect(stored(files)?.account.windows.five_hour).toEqual({
+    updatedAt: new Date(NOW).toISOString(),
+    used: 50,
+    resetsAt: CASE_1.resetsAt,
+    ...CASE_1_DERIVED,
+  })
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: the history read of state.json is refused ; Should: project from the window average, log one line, and take the history of the next write', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files)
+
+  live.limits = [CASE_1]
+  live.refusedOnce = [STATE_FILE]
+  await measure(30, [CASE_1])
+
+  expect(stored(files)?.account.windows.five_hour).toMatchObject({ atReset: 83.3, rate: 16.7, pace: -33, level: 'ok', outAt: null })
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be read for its history: HooksError: headroom: $.fs.read: busy'])
+
+  const { text } = await run($)
+
+  expect(text).toContain('pace -51%')
+})
+
+test('[Success] When: a second measure follows a landed write ; Should: read state.json no more for its history', async ($, on) => {
+  const files: Files = {}
+  const { measure, counted, logs } = await sharing($, on, files)
+
+  await measure(30, FIVE(30))
+  await measure(30, FIVE(30.6))
+
+  expect([counted.writes, counted.stateReads]).toEqual([1, 0])
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: a history read is refused while no write lands ; Should: read the history again at the next measure', async ($, on) => {
+  const files: Files = {}
+
+  seedHistory(files)
+  const { measure, live, logs } = await sharing($, on, files, { refuseWrites: true })
+
+  live.limits = [CASE_1]
+  await measure(30, [CASE_1])
+  live.refusedOnce = [STATE_FILE]
+  await measure(30, [CASE_1])
+  await measure(30, [CASE_1])
+  const { text } = await run($)
+
+  expect(text).toContain('pace -51%')
+  expect(about(logs, SHARED)).toEqual([
+    'headroom: the shared file could not be written: HooksError: headroom: $.fs.write: disk full',
+    'headroom: the shared file could not be read for its history: HooksError: headroom: $.fs.read: busy',
+  ])
+})
+
+test('[Success] When: the session ends after another session added history ; Should: take the history its last write read', async ($, on) => {
+  const files: Files = {}
+  const { measure, end, live, logs } = await sharing($, on, files)
+
+  live.limits = [CASE_1]
+  await measure(30, [CASE_1])
+  const doc = stored(files)
+
+  putFile(files, STATE_FILE, JSON.stringify({ ...doc, history: SEVENTEEN }))
+  await end('clear')
+  const { text } = await run($)
+
+  expect(text).toContain('pace -51%')
+  expect(about(logs, SHARED)).toEqual([])
+})
+
+test('[Fail] When: no folder variable is set and a tool raises the context to 67% ; Should: still hand the hot line to the model and log only the setup line', async ($, on) => {
+  const files: Files = {}
+  const { tool, logs } = await sharing($, on, files, { env: {} })
+
+  const ran = await tool(67, 1)
+
+  expect(ran.additionalContext).toEqual([HOT_67])
+  expect(about(logs, SHARED)).toEqual(['headroom: the shared file could not be set up: Error: no folder variable is set'])
 })

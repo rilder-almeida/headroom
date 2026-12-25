@@ -5,12 +5,12 @@ import type { Active, Armed, Grant, Held, Hit, Implementers, Latches, Reading, S
 import { contextOf, deadlineOf, EDITS, idleOf, isWarm, newestIdle, notesOf, refresh } from './agents'
 import { DARK, contextRise, contextRule, follow, isKept, isSamples, keepOf, latch, lookbackOf, record, span, usageRate, usageRule } from './burst'
 import { compact, full, readingsOf, report } from './band'
-import type { BandInput, Readings, Span } from './band'
+import type { BandInput, Readings, Span, WindowReading } from './band'
 import { ladders } from './config'
 import type { Ladders, Tuning } from './config'
 import { duration, isSameReset } from './forecast'
-import { commitShared, pathsOf } from './state'
-import type { Paths, SessionEntry } from './state'
+import { commitShared, pathsOf, readHistory, tenth } from './state'
+import type { Derived, Paths, SessionEntry } from './state'
 import { clockAt, summary } from './summary'
 import {
   atLeast,
@@ -65,11 +65,11 @@ const KEPT_KEY = 'burst'
 
 let saved = ''
 
-const history: BandInput['history'] = {}
+let history: BandInput['history'] | null = null
 
 const bandOf = async ($: EngineInterface, config: Ladders, last: Reading | null): Promise<BandInput> => ({
   reading: last,
-  history,
+  history: history ?? {},
   samples: await read($, samples),
   trail: await read($, trail),
   latches: await read($, latches),
@@ -159,6 +159,8 @@ const arm = async ($: EngineInterface, config: Ladders, resetsAt: string, used: 
 
 type Live = { active: Active; grant: Grant; epoch: number }
 
+type View = { active: Active; lit: Latches; readings: Readings | null }
+
 let live: Live | null = null
 let loading: Promise<Live> | null = null
 
@@ -200,7 +202,7 @@ const measureNow = async (
   config: Ladders,
   e: Pick<SessionUsage, 'context' | 'rateLimits'>,
   isToolCall: boolean,
-): Promise<{ active: Active; lit: Latches }> => {
+): Promise<View> => {
   const now = await $.clock.now()
   const previous = await read($, held)
   const last = await read($, reading)
@@ -332,7 +334,7 @@ const measureNow = async (
       })
   }
 
-  return { active, lit }
+  return { active, lit, readings }
 }
 
 let queue: Promise<unknown> = Promise.resolve()
@@ -446,8 +448,21 @@ const staleOf = async ($: EngineInterface, known: Facts, now: number) => {
   }
 }
 
-const windowsShotOf = (limits: SessionUsage['rateLimits']): string =>
-  JSON.stringify(limits.filter(limit => isKind(limit.kind)).map(limit => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt]))
+const HOUR = 3_600_000
+
+const windowsShotOf = (windows: readonly WindowReading[], standing: Held): string =>
+  JSON.stringify(
+    windows.filter(one => isKind(one.limit.kind)).map(({ limit }) => [limit.kind, Math.floor(limit.percentUsed), limit.resetsAt, standing[limit.kind]]),
+  )
+
+const derivedOf = (one: WindowReading, now: number, litAt: number | null): Derived => ({
+  atReset: one.projection === null ? null : tenth(one.projection.atReset),
+  rate: one.projection === null ? null : tenth(one.projection.rate * HOUR),
+  pace: one.pace?.value ?? null,
+  level: one.pace?.level ?? null,
+  outAt: one.out === null ? null : new Date(now + one.out).toISOString(),
+  burst: one.burst === null || litAt === null ? null : { rate: tenth(one.burst.rate * HOUR), since: new Date(litAt).toISOString() },
+})
 
 const shotOf = (active: Active, lit: Latches): string =>
   JSON.stringify({
@@ -459,12 +474,11 @@ const shotOf = (active: Active, lit: Latches): string =>
 const shareNow = async (
   $: EngineInterface,
   config: Ladders,
-  usage: { context: SessionUsage['context']; rateLimits: SessionUsage['rateLimits'] | null },
-  view: { active: Active; lit: Latches },
+  known: Facts | null,
+  context: SessionUsage['context'],
+  view: View,
   isBeat: boolean,
 ): Promise<void> => {
-  const known = await factsOf($)
-
   if (known === null) {
     return
   }
@@ -472,7 +486,8 @@ const shareNow = async (
   const id = await $.session.id()
   const now = await $.clock.now()
   const shot = shotOf(view.active, view.lit)
-  const windowsShot = usage.rateLimits === null ? lastWindows : windowsShotOf(usage.rateLimits)
+  const { readings } = view
+  const windowsShot = readings === null ? lastWindows : windowsShotOf(readings.windows, await read($, held))
 
   if (!isBeat && shot === lastShot && windowsShot === lastWindows) {
     return
@@ -491,20 +506,27 @@ const shareNow = async (
     updatedAt: stamp,
     state: working,
     context: {
-      percent: usage.context.percent ?? null,
-      tokens: usage.context.tokens ?? null,
-      window: usage.context.window,
+      percent: context.percent ?? null,
+      tokens: context.tokens ?? null,
+      window: context.window,
       level: view.active.context?.level.name ?? 'ok',
       fresh: null,
       burst: view.lit.context?.isOn ?? false,
     },
     cache: { state: null, expiresAt: null, lifetime: null, rewrites: null },
   }
-  const windows = Object.fromEntries(
-    (usage.rateLimits ?? []).flatMap(limit => (limit.resetsAt === undefined ? [] : [[limit.kind, { used: limit.percentUsed, resetsAt: limit.resetsAt }]])),
-  )
+  const windows =
+    readings === null
+      ? {}
+      : Object.fromEntries(
+          readings.windows.flatMap(one =>
+            one.limit.resetsAt === undefined
+              ? []
+              : [[one.limit.kind, { used: one.limit.percentUsed, resetsAt: one.limit.resetsAt, derived: derivedOf(one, readings.now, view.lit[one.limit.kind]?.litAt ?? null) }]],
+          ),
+        )
 
-  await commitShared(
+  history = await commitShared(
     $,
     known.paths,
     { id, session, windows, now, isBeat },
@@ -525,7 +547,7 @@ const heartbeat = ($: EngineInterface, config: Ladders): void => {
     enqueue(async () => {
       const latest = await $.session.usage()
 
-      await shareNow($, config, { context: latest.context, rateLimits: null }, { active: await read($, levels), lit: await read($, latches) }, true)
+      await shareNow($, config, await factsOf($), latest.context, { active: await read($, levels), lit: await read($, latches), readings: null }, true)
     }).catch((error: unknown) => {
       $.ui.log(`${NOTE} heartbeat failed: ${String(error)}`, { to: 'debug' })
     })
@@ -535,12 +557,12 @@ const heartbeat = ($: EngineInterface, config: Ladders): void => {
 const shareAfterState = async ($: EngineInterface, config: Ladders): Promise<void> => {
   const usage = await $.session.usage()
 
-  await shareNow($, config, { context: usage.context, rateLimits: null }, { active: await read($, levels), lit: await read($, latches) }, false)
+  await shareNow($, config, await factsOf($), usage.context, { active: await read($, levels), lit: await read($, latches), readings: null }, false)
 }
 
 const leave = async ($: EngineInterface, config: Ladders, known: Facts, id: string): Promise<void> => {
   lastShot = ''
-  await commitShared(
+  history = await commitShared(
     $,
     known.paths,
     { id, session: null, windows: {}, now: await $.clock.now(), isBeat: false },
@@ -557,9 +579,19 @@ const measure = (
   isToolCall = false,
 ) =>
   enqueue(async () => {
+    const known = await factsOf($)
+
+    if (known !== null && history === null) {
+      history = await readHistory($, known.paths).catch((error: unknown) => {
+        $.ui.log(`${NOTE} could not be read for its history: ${String(error)}`, { to: 'debug' })
+
+        return null
+      })
+    }
+
     const view = await measureNow($, config, e, isToolCall)
 
-    await shareNow($, config, e, view, false).catch((error: unknown) => {
+    await shareNow($, config, known, e.context, view, false).catch((error: unknown) => {
       $.ui.log(`${NOTE} could not be updated: ${String(error)}`, { to: 'debug' })
     })
   })

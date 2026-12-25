@@ -60,11 +60,14 @@ export type PathEnv = { configDir?: string; home?: string; userProfile?: string 
 const STATES: readonly string[] = ['busy', 'waiting', 'idle']
 const HISTORY_LIMIT = 4
 
-/** One session's change: its entry (null removes it), the windows it measured, the writer's clock, and whether it is the heartbeat. */
+/** The fields of a window that come from its projection, pace, run-out and burst. */
+export type Derived = Pick<WindowEntry, 'atReset' | 'rate' | 'pace' | 'level' | 'outAt' | 'burst'>
+
+/** One session's change: its entry (null removes it), the windows it measured with what was derived from them, the writer's clock, and whether it is the heartbeat. */
 export type Change = {
   id: string
   session: SessionEntry | null
-  windows: Record<string, { used: number; resetsAt: string }>
+  windows: Record<string, { used: number; resetsAt: string; derived: Derived }>
   now: number
   isBeat: boolean
 }
@@ -84,7 +87,8 @@ export const isBehind = (entry: SessionEntry, all: readonly SessionEntry[]): boo
   return newest - own > BEHIND_MS
 }
 
-const tenth = (percent: number): number => Math.round(percent * 10) / 10
+/** A number rounded to one decimal. */
+export const tenth = (percent: number): number => Math.round(percent * 10) / 10
 
 const isListed = (list: readonly HistoryEntry[], resetsAt: string, tuning: Tuning): boolean =>
   list.some(one => isSameReset(Date.parse(one.resetsAt), Date.parse(resetsAt), tuning))
@@ -117,6 +121,12 @@ const windowsAfter = (
     const reset = Date.parse(read.resetsAt)
     const old = windows[kind]
     const used = tenth(read.used)
+    const updatedAt = new Date(change.now).toISOString()
+
+    if (old !== undefined && isSameReset(reset, Date.parse(old.resetsAt), tuning) && used === old.used) {
+      windows[kind] = { ...old, updatedAt, ...read.derived }
+      continue
+    }
 
     if (Number.isNaN(reset) || (old !== undefined && !isNewer(old, reset, used, change.now, tuning))) {
       continue
@@ -129,17 +139,7 @@ const windowsAfter = (
       history[kind] = [...before, { resetsAt: old.resetsAt, final: old.used }].slice(-HISTORY_LIMIT)
     }
 
-    windows[kind] = {
-      updatedAt: new Date(change.now).toISOString(),
-      used,
-      resetsAt: new Date(reset).toISOString(),
-      atReset: null,
-      rate: null,
-      pace: null,
-      level: null,
-      outAt: null,
-      burst: null,
-    }
+    windows[kind] = { updatedAt, used, resetsAt: new Date(reset).toISOString(), ...read.derived }
   }
 
   return { windows, history }
@@ -278,7 +278,7 @@ async function publish($: Disk, paths: Paths, id: string, landed: { version: num
   $.ui.log(`${NOTE} gave up publishing: ${paths.state} kept changing`, { to: 'debug' })
 }
 
-/** Commits one session's change to the internal file, then publishes it by rename; it never rejects and logs each failure at debug. */
+/** Commits one session's change to the internal file, then publishes it by rename, and resolves the history of the file it wrote, or null when nothing landed; it never rejects and logs each failure at debug. */
 export async function commitShared(
   $: Disk,
   paths: Paths,
@@ -286,7 +286,7 @@ export async function commitShared(
   stale: (entry: SessionEntry, id: string) => Promise<boolean>,
   writer: string,
   tuning: Tuning,
-): Promise<void> {
+): Promise<Shared['history'] | null> {
   try {
     const facts = await staleIds($, paths, change, stale)
     const bound = facts.count + 1
@@ -298,13 +298,16 @@ export async function commitShared(
         continue
       }
 
-      const text = JSON.stringify(applyChange(base.doc, change, (_, id) => facts.ids.has(id), writer, tuning), null, 2)
+      const next = applyChange(base.doc, change, (_, id) => facts.ids.has(id), writer, tuning)
+      const text = JSON.stringify(next, null, 2)
       const result = await $.fs.write(paths.state, text, { ifVersion: base.version })
 
       if (result.isSet) {
-        await publish($, paths, change.id, { version: result.version, text }, bound)
+        await publish($, paths, change.id, { version: result.version, text }, bound).catch((error: unknown) => {
+          $.ui.log(`${NOTE} could not be written: ${String(error)}`, { to: 'debug' })
+        })
 
-        return
+        return next.history
       }
     }
 
@@ -312,6 +315,23 @@ export async function commitShared(
   } catch (error) {
     $.ui.log(`${NOTE} could not be written: ${String(error)}`, { to: 'debug' })
   }
+
+  return null
+}
+
+/** The history of the internal file: empty when the file is missing; it rejects on a failed read, a file that does not parse or has another version, and a file that changed during the read. */
+export async function readHistory($: Disk, paths: Paths): Promise<Shared['history']> {
+  const read = await readState($, paths)
+
+  if (read === null) {
+    throw new Error(`${paths.state} changed during the read`)
+  }
+
+  if (read.parsed.kind !== 'ok') {
+    throw new Error(`${paths.state} is ${read.parsed.kind}`)
+  }
+
+  return read.parsed.doc.history
 }
 
 /** Where the shared files live, or null when no folder variable is set. */

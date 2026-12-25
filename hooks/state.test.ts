@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 import { ladders } from './config'
-import { applyChange, commitShared, isBehind, parseShared, pathsOf } from './state'
-import type { Change, HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
+import { applyChange, commitShared, isBehind, parseShared, pathsOf, readHistory } from './state'
+import type { Change, Derived, HistoryEntry, Parsed, SessionEntry, Shared, WindowEntry } from './state'
 
 const window5: WindowEntry = {
   updatedAt: '2026-12-23T12:00:00.000Z',
@@ -221,6 +221,11 @@ const alive = (ms: number, extra: Partial<SessionEntry> = {}): SessionEntry => (
 
 const win = (used: number, resetsIn: number, updatedAt: number): WindowEntry => ({ ...window5, used, resetsAt: at(resetsIn), updatedAt: at(updatedAt) })
 
+const NULLS: Derived = { atReset: null, rate: null, pace: null, level: null, outAt: null, burst: null }
+const DERIVED: Derived = { atReset: 74.5, rate: 12.2, pace: -51, level: 'ok', outAt: at(HOUR), burst: { rate: 45, since: at(-120 * SEC) } }
+
+const measured = (used: number, resetsAt: string, derived: Derived = NULLS) => ({ used, resetsAt, derived })
+
 const file = (parts: Partial<Shared>): Shared => ({ version: 1, writer: '1.0.0', account: { windows: {} }, sessions: {}, history: {}, ...parts })
 
 const change = (extra: Partial<Change>): Change => ({ id: 'me', session: alive(0), windows: {}, now: NOW, isBeat: false, ...extra })
@@ -234,7 +239,7 @@ test('applyChange changes only what one session owns', () => {
     [
       '[Success] When: a new session writes a window ; Should: add its entry and the window with every later field null',
       file({}),
-      change({ session: mine, windows: { five_hour: { used: 30.06, resetsAt: at(2 * HOUR) } } }),
+      change({ session: mine, windows: { five_hour: measured(30.06, at(2 * HOUR)) } }),
       none,
       file({
         writer: '1.2.0',
@@ -245,14 +250,14 @@ test('applyChange changes only what one session owns', () => {
     [
       '[Success] When: resetsAt has an offset spelling ; Should: write it in UTC with Z',
       file({}),
-      change({ windows: { five_hour: { used: 30, resetsAt: new Date(NOW + 2 * HOUR).toISOString().replace('Z', '+00:00') } } }),
+      change({ windows: { five_hour: measured(30, new Date(NOW + 2 * HOUR).toISOString().replace('Z', '+00:00')) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(30, 2 * HOUR, 0) } } }),
     ],
     [
       '[Success] When: a window kind is unknown ; Should: leave it out',
       file({}),
-      change({ windows: { spend_limit: { used: 30, resetsAt: at(HOUR) } } }),
+      change({ windows: { spend_limit: measured(30, at(HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine } }),
     ],
@@ -285,79 +290,93 @@ test('applyChange changes only what one session owns', () => {
       file({ writer: '1.2.0', sessions: { other: alive(-SEC) } }),
     ],
     [
-      '[Success] When: a reading with the same reset has a smaller used than a file window stamped after it ; Should: leave the window as it was',
+      '[Success] When: a reading with the same reset has a smaller used than a file window stamped after it ; Should: leave the window and its derived fields as they were',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
-      change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR) } } }),
+      change({ windows: { five_hour: measured(20, at(2 * HOUR), DERIVED) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
     ],
     [
       '[Success] When: a reading with the same reset has a larger used than the file window ; Should: replace the window',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 52, resetsAt: at(2 * HOUR) } } }),
+      change({ windows: { five_hour: measured(52, at(2 * HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(52, 2 * HOUR, 0) } } }),
     ],
     [
       '[Success] When: resetsAt does not parse ; Should: leave the window out',
       file({}),
-      change({ windows: { five_hour: { used: 30, resetsAt: 'soon' } } }),
+      change({ windows: { five_hour: measured(30, 'soon') } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine } }),
     ],
     [
       '[Success] When: a reading with the same reset has a smaller used than a file window stamped at the same moment ; Should: leave the window as it was',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, 0) } } }),
-      change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR) } } }),
+      change({ windows: { five_hour: measured(20, at(2 * HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, 0) } } }),
     ],
     [
       '[Success] When: resetsAt is earlier than a file window still ahead ; Should: refuse the reading',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
+      change({ windows: { five_hour: measured(20, at(HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
     ],
     [
       '[Success] When: resetsAt is earlier than a file window already past ; Should: replace the window and append nothing',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ now: NOW + 3 * HOUR, windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
+      change({ now: NOW + 3 * HOUR, windows: { five_hour: measured(20, at(HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(20, HOUR, 3 * HOUR) } } }),
     ],
     [
       '[Success] When: resetsAt is earlier than a file window that resets this moment ; Should: replace the window',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ now: NOW + 2 * HOUR, windows: { five_hour: { used: 20, resetsAt: at(HOUR) } } }),
+      change({ now: NOW + 2 * HOUR, windows: { five_hour: measured(20, at(HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(20, HOUR, 2 * HOUR) } } }),
     ],
     [
       '[Success] When: within the jitter a smaller used comes after the file window ; Should: keep the larger used',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 20, resetsAt: at(2 * HOUR + 30 * SEC) } } }),
+      change({ windows: { five_hour: measured(20, at(2 * HOUR + 30 * SEC)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
     ],
     [
       '[Success] When: within the jitter a larger used comes before the file window time ; Should: replace the window',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, SEC) } } }),
-      change({ windows: { five_hour: { used: 52, resetsAt: at(2 * HOUR) } } }),
+      change({ windows: { five_hour: measured(52, at(2 * HOUR)) } }),
       none,
       file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(52, 2 * HOUR, 0) } } }),
     ],
     [
-      '[Success] When: within the jitter the same used comes ; Should: leave the window and its time as they were',
+      '[Success] When: within the jitter the same used comes ; Should: replace only the derived fields and updatedAt',
       file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 50.04, resetsAt: at(2 * HOUR) } } }),
+      change({ windows: { five_hour: measured(50.04, at(2 * HOUR + 30 * SEC), DERIVED) } }),
       none,
-      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: { ...win(50, 2 * HOUR, 0), ...DERIVED } } } }),
+    ],
+    [
+      '[Success] When: a newer reading carries derived fields ; Should: write them with the reading',
+      file({ account: { windows: { five_hour: win(50, 2 * HOUR, -SEC) } } }),
+      change({ windows: { five_hour: measured(52, at(2 * HOUR), DERIVED) } }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: { ...win(52, 2 * HOUR, 0), ...DERIVED } } } }),
+    ],
+    [
+      '[Success] When: a beat carries no window ; Should: leave the derived fields as they were',
+      file({ account: { windows: { five_hour: { ...win(50, 2 * HOUR, -SEC), ...DERIVED } } } }),
+      change({ isBeat: true }),
+      none,
+      file({ writer: '1.2.0', sessions: { me: mine }, account: { windows: { five_hour: { ...win(50, 2 * HOUR, -SEC), ...DERIVED } } } }),
     ],
     [
       '[Success] When: resetsAt is 2 hours later ; Should: append the old window as a history entry',
       file({ account: { windows: { five_hour: win(88, HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      change({ windows: { five_hour: measured(3, at(3 * HOUR)) } }),
       none,
       file({
         writer: '1.2.0',
@@ -369,7 +388,7 @@ test('applyChange changes only what one session owns', () => {
     [
       '[Success] When: resetsAt is 30 seconds later ; Should: append nothing',
       file({ account: { windows: { five_hour: win(40, HOUR, -SEC) } } }),
-      change({ windows: { five_hour: { used: 41, resetsAt: at(HOUR + 30 * SEC) } } }),
+      change({ windows: { five_hour: measured(41, at(HOUR + 30 * SEC)) } }),
       none,
       file({
         writer: '1.2.0',
@@ -383,7 +402,7 @@ test('applyChange changes only what one session owns', () => {
         account: { windows: { five_hour: win(88, HOUR, -SEC) } },
         history: { five_hour: [{ resetsAt: at(HOUR + 60 * SEC), final: 87 }] },
       }),
-      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      change({ windows: { five_hour: measured(3, at(3 * HOUR)) } }),
       none,
       file({
         writer: '1.2.0',
@@ -398,7 +417,7 @@ test('applyChange changes only what one session owns', () => {
         account: { windows: { five_hour: win(88, HOUR, -SEC) } },
         history: { five_hour: [1, 2, 3, 4].map(n => ({ resetsAt: at(-n * 10 * HOUR), final: n })) },
       }),
-      change({ windows: { five_hour: { used: 3, resetsAt: at(3 * HOUR) } } }),
+      change({ windows: { five_hour: measured(3, at(3 * HOUR)) } }),
       none,
       file({
         writer: '1.2.0',
@@ -613,6 +632,9 @@ test('commitShared keeps the internal file and publishes it', async () => {
 
     return undefined
   }
+  const refuse = (): string => {
+    throw new Error('rename refused')
+  }
   const late = (files: Files) => {
     put(files, STATE, shared(['gone', 'late']))
 
@@ -627,7 +649,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: false }),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
+      { sessions: ['me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: {} },
     ],
     [
       '[Success] When: another session writes between the read and the write ; Should: read again and keep both changes',
@@ -636,7 +658,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 2 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 2, history: {} },
     ],
     [
       '[Success] When: a read catches a write half done and the second stat shows a new version ; Should: retry and set nothing aside',
@@ -645,7 +667,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: {} },
     ],
     [
       '[Success] When: the file stays unparsable ; Should: set the old text aside and write fresh',
@@ -654,7 +676,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: 'garbage', logs: 1, says: 'it was unparsable', asked: 0, writes: 1 },
+      { sessions: ['me'], isPublished: true, bad: 'garbage', logs: 1, says: 'it was unparsable', asked: 0, writes: 1, history: {} },
     ],
     [
       '[Success] When: the file has version 2 ; Should: set it aside whole and write fresh',
@@ -663,7 +685,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1, says: 'it was foreign', asked: 0, writes: 1 },
+      { sessions: ['me'], isPublished: true, bad: '{"version":2}', logs: 1, says: 'it was foreign', asked: 0, writes: 1, history: {} },
     ],
     [
       '[Success] When: an old temporary file is left by a crash ; Should: publish the new text over it',
@@ -672,7 +694,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'seed'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
+      { sessions: ['me', 'seed'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: {} },
     ],
     [
       '[Fail] When: every write misses ; Should: give up after one miss per session plus one, and log it',
@@ -681,7 +703,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['other'], isPublished: false, bad: null, logs: 1, says: 'gave up writing', asked: 0, writes: 3 },
+      { sessions: ['other'], isPublished: false, bad: null, logs: 1, says: 'gave up writing', asked: 0, writes: 3, history: null },
     ],
     [
       '[Success] When: the last write misses once fewer than the bound ; Should: land it',
@@ -690,7 +712,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 3 },
+      { sessions: ['me', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 3, history: {} },
     ],
     [
       '[Success] When: state.json changes after the rename ; Should: publish the newest content',
@@ -699,7 +721,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['more', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
+      { sessions: ['more', 'other'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: {} },
     ],
     [
       '[Fail] When: state.json keeps changing after every rename ; Should: stop publishing and log it',
@@ -708,7 +730,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: ['n3'], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1 },
+      { sessions: ['n3'], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1, history: {} },
     ],
     [
       '[Fail] When: state.json turns unparsable after the rename ; Should: keep the last whole publication and log it',
@@ -717,7 +739,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => false,
-      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1 },
+      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'gave up publishing', asked: 0, writes: 1, history: {} },
     ],
     [
       '[Fail] When: the state write is refused ; Should: not reject and log one line',
@@ -726,7 +748,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       'write',
       change({}),
       async () => false,
-      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'write refused', asked: 0, writes: 1 },
+      { sessions: [], isPublished: false, bad: null, logs: 1, says: 'write refused', asked: 0, writes: 1, history: null },
     ],
     [
       '[Success] When: the facts mark an entry stale on a beat ; Should: remove it',
@@ -735,7 +757,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       async (_: SessionEntry, id: string) => id === 'gone',
-      { sessions: ['kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 2, writes: 1 },
+      { sessions: ['kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 2, writes: 1, history: {} },
     ],
     [
       '[Success] When: the facts mark an entry stale on a change that is not a beat ; Should: ask nothing and remove nothing',
@@ -744,7 +766,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({}),
       async () => true,
-      { sessions: ['gone', 'kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1 },
+      { sessions: ['gone', 'kept', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: {} },
     ],
     [
       '[Fail] When: the facts cannot be judged for an entry ; Should: keep it and log why',
@@ -753,7 +775,7 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       () => Promise.reject(new Error('no record')),
-      { sessions: ['gone', 'me'], isPublished: true, bad: null, logs: 1, says: 'could not judge the entry of gone', asked: 1, writes: 1 },
+      { sessions: ['gone', 'me'], isPublished: true, bad: null, logs: 1, says: 'could not judge the entry of gone', asked: 1, writes: 1, history: {} },
     ],
     [
       '[Success] When: an entry appears after the first read ; Should: leave it for the next beat',
@@ -762,14 +784,32 @@ test('commitShared keeps the internal file and publishes it', async () => {
       null,
       change({ isBeat: true }),
       async () => true,
-      { sessions: ['late', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 1, writes: 1 },
+      { sessions: ['late', 'me'], isPublished: true, bad: null, logs: 0, says: null, asked: 1, writes: 1, history: {} },
+    ],
+    [
+      '[Success] When: a write lands on a file with history ; Should: resolve the history it wrote',
+      { [STATE]: { text: JSON.stringify(file({ history: { five_hour: [entry(1)] } })), version: 1 } },
+      [],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me'], isPublished: true, bad: null, logs: 0, says: null, asked: 0, writes: 1, history: { five_hour: [entry(1)] } },
+    ],
+    [
+      '[Fail] When: the publish rename is refused after the write lands ; Should: resolve the history it wrote and log one line',
+      { [STATE]: { text: JSON.stringify(file({ history: { five_hour: [entry(1)] } })), version: 1 } },
+      [{ event: 'rename', path: PUBLISHED, nth: 1, act: refuse }],
+      null,
+      change({}),
+      async () => false,
+      { sessions: ['me'], isPublished: false, bad: null, logs: 1, says: 'rename refused', asked: 0, writes: 1, history: { five_hour: [entry(1)] } },
     ],
   ] as const) {
     const files: Files = { ...start }
     const world = disk(files, injects, denied)
     const asked = { count: 0 }
 
-    await commitShared(
+    const written = await commitShared(
       world.$,
       PATHS,
       one,
@@ -790,5 +830,73 @@ test('commitShared keeps the internal file and publishes it', async () => {
     expect(world.logs[0] ?? '', name).toContain(expected.says ?? '')
     expect(asked.count, name).toBe(expected.asked)
     expect(world.counted.writes, name).toBe(expected.writes)
+    expect(written, name).toEqual(expected.history)
+  }
+})
+
+test('readHistory reads the history of the internal file', async () => {
+  if (PATHS === null) {
+    throw new Error('no paths')
+  }
+
+  const moved = (files: Files) => {
+    put(files, STATE, shared(['other']))
+
+    return undefined
+  }
+  const kept = { five_hour: [entry(1), entry(2)] }
+
+  for (const [name, start, injects, denied, history, fail] of [
+    [
+      '[Success] When: the file holds a history ; Should: resolve it',
+      { [STATE]: { text: JSON.stringify(file({ history: kept })), version: 1 } },
+      [],
+      null,
+      kept,
+      null,
+    ],
+    ['[Success] When: the file is missing ; Should: resolve an empty history', {}, [], null, {}, null],
+    [
+      '[Fail] When: the file does not parse ; Should: reject',
+      { [STATE]: { text: 'garbage', version: 1 } },
+      [],
+      null,
+      null,
+      { says: 'Error: /cfg/headroom/state.json is unparsable' },
+    ],
+    [
+      '[Fail] When: the file has another version ; Should: reject',
+      { [STATE]: { text: '{"version":2}', version: 1 } },
+      [],
+      null,
+      null,
+      { says: 'Error: /cfg/headroom/state.json is foreign' },
+    ],
+    [
+      '[Fail] When: the file version moves during the read ; Should: reject',
+      { [STATE]: { text: JSON.stringify(file({ history: kept })), version: 1 } },
+      [{ event: 'read', path: STATE, nth: 1, act: moved }],
+      null,
+      null,
+      { says: 'Error: /cfg/headroom/state.json changed during the read' },
+    ],
+    [
+      '[Fail] When: the read is refused ; Should: reject',
+      { [STATE]: { text: JSON.stringify(file({ history: kept })), version: 1 } },
+      [],
+      'read',
+      null,
+      { says: 'Error: read refused' },
+    ],
+  ] as const) {
+    const world = disk({ ...start }, injects, denied)
+    const result = await readHistory(world.$, PATHS).then(
+      found => ({ found, error: null }),
+      (error: unknown) => ({ found: null, error: String(error) }),
+    )
+
+    expect(result.found, name).toEqual(history)
+    expect(result.error === null ? null : { says: result.error }, name).toEqual(fail)
+    expect(world.logs, name).toEqual([])
   }
 })
